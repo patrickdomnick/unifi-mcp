@@ -56,5 +56,6 @@ To run it on a NAS, see [docs/deploy.md](docs/deploy.md).
 - The server is read-only by default (`ALLOW_WRITES=false`). Take a fresh UniFi console backup and keep direct LAN access available before enabling `ALLOW_WRITES=true`.
 - Do not expose it to the internet.
 - `tools/privacycheck` and gitleaks run before each commit and in CI, to keep credentials and details of real networks out of the repository.
-- CI also runs `govulncheck`, `gosec`, and Trivy (config + container image) scans on every push, PR, and weekly schedule.
-- Dependabot checks Go modules, GitHub Actions, and Docker base images daily with a 2-day release cooldown and auto-merges passing PRs into `main`, triggering an automatic SemVer release and GHCR image build (starting at `v1.0.0`).
+- CI also runs CodeQL, `govulncheck`, `gosec`, and Trivy (config + container image) scans on every push, PR, and weekly schedule.
+- Dependabot checks Go modules, GitHub Actions, and Docker base images weekly in grouped minor/patch PRs with a 7-day release cooldown. Passing minor/patch/security PRs auto-merge into `main` (while major bumps are held for review), triggering an automatic SemVer release and signed/attested GHCR image build (starting at `v1.0.0`).
+- For reporting security vulnerabilities, see [SECURITY.md](SECURITY.md).
