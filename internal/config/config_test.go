@@ -133,3 +133,27 @@ func TestLoadUpstreamCA(t *testing.T) {
 		t.Error("Load with invalid PEM succeeded, want an error")
 	}
 }
+
+func TestLoadAllowWrites(t *testing.T) {
+	dir := secretsDir(t, map[string]string{tokenFile: testToken})
+	for val, want := range map[string]bool{
+		"":      false,
+		"false": false,
+		"FALSE": false,
+		"0":     false,
+		"true":  true,
+		"TRUE":  true,
+		"1":     true,
+	} {
+		cfg, err := Load(env(map[string]string{"SECRETS_DIR": dir, "ALLOW_WRITES": val}))
+		if err != nil {
+			t.Fatalf("ALLOW_WRITES=%q failed: %v", val, err)
+		}
+		if cfg.AllowWrites != want {
+			t.Errorf("ALLOW_WRITES=%q -> AllowWrites=%v, want %v", val, cfg.AllowWrites, want)
+		}
+	}
+	if _, err := Load(env(map[string]string{"SECRETS_DIR": dir, "ALLOW_WRITES": "maybe"})); err == nil {
+		t.Error("ALLOW_WRITES=maybe succeeded, want error")
+	}
+}

@@ -129,6 +129,14 @@ func mockUniFiServer(t *testing.T) *config.Config {
 			"data": []any{map[string]any{"subsystem": "wan", "status": "ok"}},
 		})
 	})
+	mux.HandleFunc("PUT /proxy/network/api/s/default/rest/user/client-1", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"meta": map[string]any{"rc": "ok"},
+			"data": []any{map[string]any{"_id": "client-1", "use_fixedip": body["use_fixedip"], "fixed_ip": body["fixed_ip"]}},
+		})
+	})
 
 	upstream := httptest.NewTLSServer(mux)
 	t.Cleanup(upstream.Close)
@@ -253,9 +261,20 @@ func TestStatusAndCatalogueWhenUnconfigured(t *testing.T) {
 		}
 	}
 
+	if slices.Contains(gotNames, "unifi_plan_write") || slices.Contains(gotNames, "unifi_apply_write") {
+		t.Errorf("write tools must not be registered when AllowWrites is false (got %v)", gotNames)
+	}
+
 	got := decodeStructured[statusOutput](t, mustCall(t, session, "server_status", nil))
-	if got.Version != "test" || got.Mode != "read-only" || got.UpstreamConfigured {
+	if got.Version != "test" || got.Mode != "read-only" || got.WritesEnabled || got.UpstreamConfigured {
 		t.Errorf("unexpected status: %+v", got)
+	}
+
+	descWrite := decodeStructured[describeEndpointOutput](t, mustCall(t, session, "unifi_describe_endpoint", map[string]any{
+		"endpoint_id": "legacy.rest.users.update",
+	}))
+	if descWrite.Callable || descWrite.Note == "" {
+		t.Errorf("expected Callable=false and disabled note for write endpoint, got %+v", descWrite)
 	}
 
 	searchOut := decodeStructured[searchEndpointsOutput](t, mustCall(t, session, "unifi_search_endpoints", map[string]any{
@@ -323,6 +342,81 @@ func TestEndToEndUniFiTools(t *testing.T) {
 	wifi := items[0].(map[string]any)
 	if wifi["x_passphrase"] != "[redacted]" {
 		t.Errorf("x_passphrase was not redacted in unifi_call: %+v", wifi)
+	}
+}
+
+func TestAllowWritesPlanAndApply(t *testing.T) {
+	cfg := mockUniFiServer(t)
+	cfg.AllowWrites = true
+	session := connectMCP(t, testServerWithConfig(t, cfg))
+
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range tools.Tools {
+		names = append(names, tool.Name)
+		if tool.Name == "unifi_apply_write" {
+			if tool.Annotations == nil || tool.Annotations.ReadOnlyHint {
+				t.Error("unifi_apply_write must not be marked ReadOnlyHint=true")
+			}
+		} else if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+			t.Errorf("tool %s should be marked ReadOnlyHint=true", tool.Name)
+		}
+	}
+	if !slices.Contains(names, "unifi_plan_write") || !slices.Contains(names, "unifi_apply_write") {
+		t.Fatalf("expected write tools when AllowWrites=true, got %v", names)
+	}
+
+	status := decodeStructured[statusOutput](t, mustCall(t, session, "server_status", nil))
+	if status.Mode != "read-write" || !status.WritesEnabled || status.WriteEndpoints == 0 {
+		t.Errorf("unexpected status with AllowWrites=true: %+v", status)
+	}
+
+	// unifi_call still rejects write endpoints even when AllowWrites=true.
+	callWriteRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name: "unifi_call",
+		Arguments: map[string]any{
+			"endpoint_id": "legacy.rest.users.update",
+			"path_params": map[string]any{"userId": "client-1"},
+			"body":        map[string]any{"use_fixedip": true, "fixed_ip": "192.0.2.50"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !callWriteRes.IsError {
+		t.Fatal("expected unifi_call to reject write endpoint even when AllowWrites=true")
+	}
+
+	planOut := decodeStructured[planWriteOutput](t, mustCall(t, session, "unifi_plan_write", map[string]any{
+		"endpoint_id": "legacy.rest.users.update",
+		"path_params": map[string]any{"userId": "client-1"},
+		"body":        map[string]any{"use_fixedip": true, "fixed_ip": "192.0.2.50"},
+	}))
+	if planOut.Plan.PlanID == "" || planOut.Plan.Method != http.MethodPut {
+		t.Fatalf("unexpected plan output: %+v", planOut)
+	}
+
+	applyOut := decodeStructured[unifi.ApplyResult](t, mustCall(t, session, "unifi_apply_write", map[string]any{
+		"plan_id": planOut.Plan.PlanID,
+	}))
+	applied := applyOut.Data.([]any)[0].(map[string]any)
+	if applied["fixed_ip"] != "192.0.2.50" {
+		t.Errorf("unexpected apply output: %+v", applyOut)
+	}
+
+	// Replay must fail.
+	replayRes, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      "unifi_apply_write",
+		Arguments: map[string]any{"plan_id": planOut.Plan.PlanID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !replayRes.IsError {
+		t.Error("expected replay of plan_id to fail")
 	}
 }
 

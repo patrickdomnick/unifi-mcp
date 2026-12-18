@@ -13,7 +13,7 @@ MCP server in Go for a local UniFi console. It runs as a container on a Synology
 
 - `cmd/unifi-mcp`: startup, shutdown and the container health check
 - `internal/config`: environment settings and credential files. `upstream.go` lists what UniFi needs.
-- `internal/unifi`: read-only UniFi client, endpoint catalogue, response sanitizer, paging, and shortcut helpers
+- `internal/unifi`: UniFi client, endpoint catalogue, response sanitizer, paging, shortcut helpers, and opt-in two-step write planning
 - `internal/server`: token check and MCP tools
 - `tools/privacycheck`: finds real network details in files or history
 
@@ -29,10 +29,10 @@ MCP server in Go for a local UniFi console. It runs as a container on a Synology
 - Keep credentials in `config.Secret`, and call `Reveal` only where the value is sent.
 - Never put them in URLs, logs, errors or tool results. Filter them out of upstream responses too.
 
-**Changes to the console.** The server is read-only until the user says otherwise.
-- Enforce this in the client code, with anything not known to be a read refused. Tool annotations are only hints.
-- Tools that change things come later, off by default, in two steps: one tool returns the exact request and an ID, a second applies that ID after the user approves.
-- Before the first change to a real console, the user needs a fresh backup and a way in that does not depend on the NAS: a bad network change can cut off the NAS and this server with it.
+**Changes to the console.** The server is read-only by default (`ALLOW_WRITES=false`).
+- Enforce read-only in `internal/unifi` (`unifi_call` refuses write endpoints even when `ALLOW_WRITES=true`). Tool annotations are only hints.
+- Opt-in writes (`ALLOW_WRITES=true`) use two steps against a curated allowlist: `unifi_plan_write` validates and returns a single-use `plan_id` (5-minute TTL) with resolved path, sanitized body, and risk note; `unifi_apply_write` executes that `plan_id` after explicit user approval.
+- Before the first change to a real console, take a fresh UniFi console backup and keep a direct way into the console/LAN that does not depend on the NAS: a bad network change can cut off the NAS and this server with it.
 
 ## Design
 

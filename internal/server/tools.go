@@ -12,9 +12,10 @@ import (
 )
 
 type searchEndpointsInput struct {
-	Query string `json:"query,omitempty" jsonschema:"Space-separated keywords to search endpoint IDs, paths, summaries, and tags"`
-	API   string `json:"api,omitempty" jsonschema:"Optional API tier filter: v1, v2, or legacy"`
-	Tag   string `json:"tag,omitempty" jsonschema:"Optional exact tag filter (e.g. devices, clients, firewall, wifi, dns, logs)"`
+	Query  string `json:"query,omitempty" jsonschema:"Space-separated keywords to search endpoint IDs, paths, summaries, and tags"`
+	API    string `json:"api,omitempty" jsonschema:"Optional API tier filter: v1, v2, or legacy"`
+	Tag    string `json:"tag,omitempty" jsonschema:"Optional exact tag filter (e.g. devices, clients, firewall, wifi, dns, logs, write)"`
+	Access string `json:"access,omitempty" jsonschema:"Optional access filter: all (default), read, or write"`
 }
 
 type searchEndpointsOutput struct {
@@ -28,6 +29,25 @@ type describeEndpointInput struct {
 
 type describeEndpointOutput struct {
 	Endpoint unifi.Endpoint `json:"endpoint"`
+	Callable bool           `json:"callable"`
+	Note     string         `json:"note,omitempty"`
+}
+
+type planWriteInput struct {
+	EndpointID string            `json:"endpoint_id" jsonschema:"Allowlisted write endpoint ID from unifi_search_endpoints (access=write)"`
+	PathParams map[string]string `json:"path_params,omitempty" jsonschema:"Path parameter values; siteId and site are auto-resolved on single-site consoles"`
+	Query      map[string]string `json:"query,omitempty" jsonschema:"Optional URL query parameters"`
+	Body       map[string]any    `json:"body,omitempty" jsonschema:"JSON request body (required for POST/PUT/PATCH, omitted for DELETE)"`
+}
+
+type planWriteOutput struct {
+	Plan     unifi.WritePlan `json:"plan"`
+	NextStep string          `json:"next_step"`
+}
+
+type applyWriteInput struct {
+	PlanID   string `json:"plan_id" jsonschema:"Single-use plan_id returned by unifi_plan_write"`
+	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"Maximum serialized data size in bytes (default 65536, max 262144)"`
 }
 
 type callEndpointInput struct {
@@ -64,6 +84,8 @@ func registerUniFiTools(s *mcp.Server, cfg *config.Config, client *unifi.Client)
 	closedWorld := false
 	openWorld := true
 	notDestructive := false
+	destructive := true
+	notIdempotent := false
 
 	readOnlyClosed := &mcp.ToolAnnotations{
 		ReadOnlyHint:    true,
@@ -75,6 +97,18 @@ func registerUniFiTools(s *mcp.Server, cfg *config.Config, client *unifi.Client)
 		ReadOnlyHint:    true,
 		DestructiveHint: &notDestructive,
 		IdempotentHint:  true,
+		OpenWorldHint:   &openWorld,
+	}
+	planOnlyOpen := &mcp.ToolAnnotations{
+		ReadOnlyHint:    true,
+		DestructiveHint: &notDestructive,
+		IdempotentHint:  notIdempotent,
+		OpenWorldHint:   &openWorld,
+	}
+	writeOpen := &mcp.ToolAnnotations{
+		ReadOnlyHint:    false,
+		DestructiveHint: &destructive,
+		IdempotentHint:  notIdempotent,
 		OpenWorldHint:   &openWorld,
 	}
 
@@ -90,10 +124,10 @@ func registerUniFiTools(s *mcp.Server, cfg *config.Config, client *unifi.Client)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "unifi_search_endpoints",
-		Description: "Search the read-only UniFi API endpoint catalogue by keywords, API tier (v1, v2, legacy), or tag. Official v1 endpoints are ranked first.",
+		Description: "Search the UniFi API endpoint catalogue by keywords, API tier (v1, v2, legacy), tag, or access (all, read, write). Official v1 endpoints are ranked first.",
 		Annotations: readOnlyClosed,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in searchEndpointsInput) (*mcp.CallToolResult, searchEndpointsOutput, error) {
-		matches := unifi.SearchEndpoints(in.Query, in.API, in.Tag)
+		matches := unifi.SearchEndpointsAccess(in.Query, in.API, in.Tag, in.Access)
 		if matches == nil {
 			matches = []unifi.Endpoint{}
 		}
@@ -105,7 +139,7 @@ func registerUniFiTools(s *mcp.Server, cfg *config.Config, client *unifi.Client)
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "unifi_describe_endpoint",
-		Description: "Describe a single UniFi API endpoint from the catalogue, including its path, parameters, paging behavior, and notes.",
+		Description: "Describe a single UniFi API endpoint from the catalogue, including its path, parameters, paging behavior, risk notes, and whether it is callable.",
 		Annotations: readOnlyClosed,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in describeEndpointInput) (*mcp.CallToolResult, describeEndpointOutput, error) {
 		if strings.TrimSpace(in.EndpointID) == "" {
@@ -115,7 +149,16 @@ func registerUniFiTools(s *mcp.Server, cfg *config.Config, client *unifi.Client)
 		if !ok {
 			return nil, describeEndpointOutput{}, fmt.Errorf("unknown endpoint_id %q; call unifi_search_endpoints first", in.EndpointID)
 		}
-		return nil, describeEndpointOutput{Endpoint: ep}, nil
+		callable := !ep.Write || cfg.AllowWrites
+		var note string
+		if ep.Write && !cfg.AllowWrites {
+			note = "Write endpoint is disabled because ALLOW_WRITES is false."
+		}
+		return nil, describeEndpointOutput{
+			Endpoint: ep,
+			Callable: callable,
+			Note:     note,
+		}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -220,4 +263,49 @@ func registerUniFiTools(s *mcp.Server, cfg *config.Config, client *unifi.Client)
 		}
 		return nil, res, nil
 	})
+
+	if cfg.AllowWrites {
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "unifi_plan_write",
+			Description: "Stage an allowlisted UniFi write operation without executing it. Returns a single-use plan_id, resolved path, body preview, and risk note for user approval before calling unifi_apply_write.",
+			Annotations: planOnlyOpen,
+		}, func(ctx context.Context, _ *mcp.CallToolRequest, in planWriteInput) (*mcp.CallToolResult, planWriteOutput, error) {
+			c, err := requireClient()
+			if err != nil {
+				return nil, planWriteOutput{}, err
+			}
+			var body any
+			if in.Body != nil {
+				body = in.Body
+			}
+			plan, err := c.PlanWrite(ctx, in.EndpointID, unifi.CallOptions{
+				PathParams: in.PathParams,
+				Query:      in.Query,
+				Body:       body,
+			})
+			if err != nil {
+				return nil, planWriteOutput{}, err
+			}
+			return nil, planWriteOutput{
+				Plan:     plan,
+				NextStep: "Show the plan summary, resolved path, body, and any risk_note to the user and obtain explicit approval before calling unifi_apply_write with this plan_id.",
+			}, nil
+		})
+
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        "unifi_apply_write",
+			Description: "Execute a previously staged write plan by plan_id after explicit user approval. Plans expire after 5 minutes and are single-use.",
+			Annotations: writeOpen,
+		}, func(ctx context.Context, _ *mcp.CallToolRequest, in applyWriteInput) (*mcp.CallToolResult, unifi.ApplyResult, error) {
+			c, err := requireClient()
+			if err != nil {
+				return nil, unifi.ApplyResult{}, err
+			}
+			res, err := c.ApplyWrite(ctx, in.PlanID, in.MaxBytes)
+			if err != nil {
+				return nil, unifi.ApplyResult{}, err
+			}
+			return nil, res, nil
+		})
+	}
 }

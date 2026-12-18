@@ -58,9 +58,12 @@ func requireToken(token config.Secret, log *slog.Logger, next http.Handler) http
 
 type statusOutput struct {
 	Version            string   `json:"version"`
-	Mode               string   `json:"mode" jsonschema:"read-only: no tool can change anything"`
+	Mode               string   `json:"mode" jsonschema:"read-only or read-write"`
+	WritesEnabled      bool     `json:"writes_enabled"`
 	UpstreamConfigured bool     `json:"upstream_configured"`
 	Missing            []string `json:"missing" jsonschema:"settings or credential files still to be provided"`
+	CatalogEndpoints   int      `json:"catalog_endpoints"`
+	WriteEndpoints     int      `json:"write_endpoints"`
 }
 
 func newMCPServer(cfg *config.Config, version string, client *unifi.Client) *mcp.Server {
@@ -69,14 +72,21 @@ func newMCPServer(cfg *config.Config, version string, client *unifi.Client) *mcp
 	notDestructive := false
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "server_status",
-		Description: "Report this MCP server's version and whether its UniFi connection is configured. Does not contact UniFi.",
+		Description: "Report this MCP server's version, read/write mode, catalogue size, and whether its UniFi connection is configured. Does not contact UniFi.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: &notDestructive, IdempotentHint: true, OpenWorldHint: &closedWorld},
 	}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, statusOutput, error) {
+		mode := "read-only"
+		if cfg.AllowWrites {
+			mode = "read-write"
+		}
 		return nil, statusOutput{
 			Version:            version,
-			Mode:               "read-only",
+			Mode:               mode,
+			WritesEnabled:      cfg.AllowWrites,
 			UpstreamConfigured: client != nil && len(cfg.Missing) == 0,
 			Missing:            append([]string{}, cfg.Missing...),
+			CatalogEndpoints:   len(unifi.AllReadEndpoints()),
+			WriteEndpoints:     len(unifi.AllWriteEndpoints()),
 		}, nil
 	})
 	registerUniFiTools(s, cfg, client)

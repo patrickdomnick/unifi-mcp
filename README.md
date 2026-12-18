@@ -14,6 +14,8 @@ A small [MCP](https://modelcontextprotocol.io) server for a local UniFi console.
 - `unifi_list_devices` — adopted devices with optional state filter and CPU/memory/uptime stats
 - `unifi_list_clients` — active clients with search, wired/wireless filter, network/SSID filter, and pagination
 - `unifi_network_summary` — combined summary of LANs/VLANs, WiFi broadcasts, WANs, and DNS policies
+- `unifi_plan_write` *(when `ALLOW_WRITES=true`)* — stage an allowlisted write operation and return a single-use `plan_id` (5-minute TTL) for review
+- `unifi_apply_write` *(when `ALLOW_WRITES=true`)* — execute a staged `plan_id` after explicit user approval
 
 ## Run it on your computer
 
@@ -43,6 +45,7 @@ To run it on a NAS, see [docs/deploy.md](docs/deploy.md).
 | `LISTEN_ADDR` | environment | Address to listen on. Default `127.0.0.1:8080`. |
 | `SECRETS_DIR` | environment | Folder with the files below. Default `secrets`. |
 | `UNIFI_URL` | environment | Address of the console, `https` only. |
+| `ALLOW_WRITES` | environment | Optional. Set `true` to enable two-step `unifi_plan_write` / `unifi_apply_write` tools. Default `false`. |
 | `mcp_token` | secrets folder | Token that MCP clients must send. At least 32 characters. |
 | `unifi_api_key` | secrets folder | API key created on the console. |
 | `upstream_ca.pem` | secrets folder | Optional. Certificate to trust if the console uses a self-signed one. |
@@ -50,7 +53,7 @@ To run it on a NAS, see [docs/deploy.md](docs/deploy.md).
 ## Security
 
 - Every MCP request needs the token. Only `/healthz` is open, and it reveals nothing.
-- The server is read-only.
+- The server is read-only by default (`ALLOW_WRITES=false`). Take a fresh UniFi console backup and keep direct LAN access available before enabling `ALLOW_WRITES=true`.
 - Do not expose it to the internet.
 - `tools/privacycheck` and gitleaks run before each commit and in CI, to keep credentials and details of real networks out of the repository.
 - CI also runs `govulncheck`, `gosec`, and Trivy (config + container image) scans on every push, PR, and weekly schedule.

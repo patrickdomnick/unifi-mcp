@@ -1,5 +1,5 @@
-// Package unifi implements a read-only UniFi Network API client, endpoint
-// catalogue, response sanitizer, and paging helpers.
+// Package unifi implements a UniFi Network API client, endpoint catalogue,
+// response sanitizer, paging helpers, and opt-in two-step write planning.
 package unifi
 
 import (
@@ -29,12 +29,15 @@ type Param struct {
 	Description  string `json:"description"`
 }
 
-// Endpoint describes a known read-only UniFi Network API endpoint.
+// Endpoint describes a known UniFi Network API endpoint (read-only or opt-in write).
 type Endpoint struct {
 	ID                   string   `json:"id"`
 	API                  APITier  `json:"api"`
 	Method               string   `json:"method"`
 	ReadOnlyPost         bool     `json:"read_only_post,omitempty"`
+	Write                bool     `json:"write,omitempty"`
+	Destructive          bool     `json:"destructive,omitempty"`
+	RiskNote             string   `json:"risk_note,omitempty"`
 	Path                 string   `json:"path"`
 	Summary              string   `json:"summary"`
 	Tags                 []string `json:"tags"`
@@ -820,20 +823,266 @@ var endpoints = []Endpoint{
 		Tags:       []string{"dhcp", "networks"},
 		PathParams: []Param{paramSiteRef},
 	},
+
+	// Curated write endpoints (opt-in via ALLOW_WRITES=true; only via unifi_plan_write -> unifi_apply_write)
+	{
+		ID:         "legacy.rest.users.update",
+		API:        APILegacy,
+		Method:     http.MethodPut,
+		Write:      true,
+		Path:       "/proxy/network/api/s/{site}/rest/user/{userId}",
+		Summary:    "Update a client record (Fixed IP reservation via use_fixedip/fixed_ip/network_id, name, note, or local DNS record).",
+		Tags:       []string{"clients", "dhcp", "dns", "fixedip", "write"},
+		PathParams: []Param{paramSiteRef, {Name: "userId", In: "path", Required: true, Description: "Client record _id from legacy.rest.users."}},
+		BodyHint:   `{"use_fixedip": true, "fixed_ip": "192.0.2.50", "network_id": "<legacy-network-_id>"}`,
+		RiskNote:   "Assigning a conflicting or wrong-subnet fixed IP can disrupt DHCP renewal for this client until corrected.",
+	},
+	{
+		ID:         "legacy.rest.users.create",
+		API:        APILegacy,
+		Method:     http.MethodPost,
+		Write:      true,
+		Path:       "/proxy/network/api/s/{site}/rest/user",
+		Summary:    "Pre-register a client record (MAC address, optional Fixed IP reservation, name, or note).",
+		Tags:       []string{"clients", "dhcp", "fixedip", "write"},
+		PathParams: []Param{paramSiteRef},
+		BodyHint:   `{"mac": "00:00:5e:00:53:10", "name": "Laptop", "use_fixedip": true, "fixed_ip": "192.0.2.50", "network_id": "<legacy-network-_id>"}`,
+		RiskNote:   "Pre-allocates a static DHCP lease for the given MAC address.",
+	},
+	{
+		ID:         "v1.dns.policies.create",
+		API:        APIV1,
+		Method:     http.MethodPost,
+		Write:      true,
+		Path:       "/proxy/network/integration/v1/sites/{siteId}/dns/policies",
+		Summary:    "Create a local DNS policy/record.",
+		Tags:       []string{"dns", "networks", "write"},
+		PathParams: []Param{paramSiteID},
+		BodyHint:   `{"type": "A_RECORD", "domain": "host.example.com", "ipv4Address": "192.0.2.10", "ttlSeconds": 300, "enabled": true}`,
+		RiskNote:   "Modifies local DNS resolution for clients using the UniFi gateway as resolver.",
+	},
+	{
+		ID:         "v1.dns.policies.update",
+		API:        APIV1,
+		Method:     http.MethodPut,
+		Write:      true,
+		Path:       "/proxy/network/integration/v1/sites/{siteId}/dns/policies/{dnsPolicyId}",
+		Summary:    "Update an existing local DNS policy/record.",
+		Tags:       []string{"dns", "networks", "write"},
+		PathParams: []Param{paramSiteID, {Name: "dnsPolicyId", In: "path", Required: true, Description: "DNS policy UUID from v1.dns.policies.list."}},
+		BodyHint:   `{"type": "A_RECORD", "domain": "host.example.com", "ipv4Address": "192.0.2.10", "ttlSeconds": 300, "enabled": true}`,
+		RiskNote:   "Changes local DNS resolution immediately for this domain.",
+	},
+	{
+		ID:          "v1.dns.policies.delete",
+		API:         APIV1,
+		Method:      http.MethodDelete,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/integration/v1/sites/{siteId}/dns/policies/{dnsPolicyId}",
+		Summary:     "Delete a local DNS policy/record.",
+		Tags:        []string{"dns", "networks", "write"},
+		PathParams:  []Param{paramSiteID, {Name: "dnsPolicyId", In: "path", Required: true, Description: "DNS policy UUID from v1.dns.policies.list."}},
+		RiskNote:    "Removes the local DNS entry; clients depending on it may fail name resolution.",
+	},
+	{
+		ID:          "v1.firewall.policies.create",
+		API:         APIV1,
+		Method:      http.MethodPost,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/integration/v1/sites/{siteId}/firewall/policies",
+		Summary:     "Create a zone-based firewall policy.",
+		Tags:        []string{"firewall", "security", "policies", "write"},
+		PathParams:  []Param{paramSiteID},
+		RiskNote:    "Incorrect firewall policies can block management access to the console, NAS, or this MCP server.",
+	},
+	{
+		ID:          "v1.firewall.policies.update",
+		API:         APIV1,
+		Method:      http.MethodPut,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/integration/v1/sites/{siteId}/firewall/policies/{firewallPolicyId}",
+		Summary:     "Update an existing zone-based firewall policy.",
+		Tags:        []string{"firewall", "security", "policies", "write"},
+		PathParams:  []Param{paramSiteID, {Name: "firewallPolicyId", In: "path", Required: true, Description: "Firewall policy UUID from v1.firewall.policies.list."}},
+		RiskNote:    "Incorrect firewall policy changes can interrupt traffic or lock out management access.",
+	},
+	{
+		ID:          "v1.firewall.policies.delete",
+		API:         APIV1,
+		Method:      http.MethodDelete,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/integration/v1/sites/{siteId}/firewall/policies/{firewallPolicyId}",
+		Summary:     "Delete a zone-based firewall policy.",
+		Tags:        []string{"firewall", "security", "policies", "write"},
+		PathParams:  []Param{paramSiteID, {Name: "firewallPolicyId", In: "path", Required: true, Description: "Firewall policy UUID from v1.firewall.policies.list."}},
+		RiskNote:    "Deleting an allow or block rule immediately alters zone firewall enforcement.",
+	},
+	{
+		ID:          "v1.acl.create",
+		API:         APIV1,
+		Method:      http.MethodPost,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/integration/v1/sites/{siteId}/acl-rules",
+		Summary:     "Create an L2/L3 ACL rule.",
+		Tags:        []string{"acl", "security", "write"},
+		PathParams:  []Param{paramSiteID},
+		RiskNote:    "Misconfigured ACL rules can cut off device or workstation network connectivity.",
+	},
+	{
+		ID:          "v1.acl.update",
+		API:         APIV1,
+		Method:      http.MethodPut,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/integration/v1/sites/{siteId}/acl-rules/{aclRuleId}",
+		Summary:     "Update an existing L2/L3 ACL rule.",
+		Tags:        []string{"acl", "security", "write"},
+		PathParams:  []Param{paramSiteID, {Name: "aclRuleId", In: "path", Required: true, Description: "ACL rule UUID from v1.acl.list."}},
+		RiskNote:    "Misconfigured ACL rules can cut off device or workstation network connectivity.",
+	},
+	{
+		ID:          "v1.acl.delete",
+		API:         APIV1,
+		Method:      http.MethodDelete,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/integration/v1/sites/{siteId}/acl-rules/{aclRuleId}",
+		Summary:     "Delete an L2/L3 ACL rule.",
+		Tags:        []string{"acl", "security", "write"},
+		PathParams:  []Param{paramSiteID, {Name: "aclRuleId", In: "path", Required: true, Description: "ACL rule UUID from v1.acl.list."}},
+		RiskNote:    "Deleting an ACL rule immediately changes L2/L3 switch enforcement.",
+	},
+	{
+		ID:         "v1.traffic_lists.create",
+		API:        APIV1,
+		Method:     http.MethodPost,
+		Write:      true,
+		Path:       "/proxy/network/integration/v1/sites/{siteId}/traffic-matching-lists",
+		Summary:    "Create a traffic matching list (IP/port group).",
+		Tags:       []string{"firewall", "traffic", "security", "write"},
+		PathParams: []Param{paramSiteID},
+		RiskNote:   "Creates a reusable IP/port matching list for firewall or traffic rules.",
+	},
+	{
+		ID:          "v1.traffic_lists.update",
+		API:         APIV1,
+		Method:      http.MethodPut,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/integration/v1/sites/{siteId}/traffic-matching-lists/{trafficMatchingListId}",
+		Summary:     "Update a traffic matching list.",
+		Tags:        []string{"firewall", "traffic", "security", "write"},
+		PathParams:  []Param{paramSiteID, {Name: "trafficMatchingListId", In: "path", Required: true, Description: "Traffic matching list UUID from v1.traffic_lists.list."}},
+		RiskNote:    "Updating a list affects every firewall or traffic rule referencing it.",
+	},
+	{
+		ID:          "v1.traffic_lists.delete",
+		API:         APIV1,
+		Method:      http.MethodDelete,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/integration/v1/sites/{siteId}/traffic-matching-lists/{trafficMatchingListId}",
+		Summary:     "Delete a traffic matching list.",
+		Tags:        []string{"firewall", "traffic", "security", "write"},
+		PathParams:  []Param{paramSiteID, {Name: "trafficMatchingListId", In: "path", Required: true, Description: "Traffic matching list UUID from v1.traffic_lists.list."}},
+		RiskNote:    "Fails or alters behavior if referenced by active policies.",
+	},
+	{
+		ID:          "v2.traffic.rules.create",
+		API:         APIV2,
+		Method:      http.MethodPost,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/v2/api/site/{site}/trafficrules",
+		Summary:     "Create an internal v2 traffic rule.",
+		Tags:        []string{"traffic", "firewall", "security", "write"},
+		PathParams:  []Param{paramSiteRef},
+		RiskNote:    "Traffic rules can block or rate-limit traffic for clients or networks.",
+	},
+	{
+		ID:          "v2.traffic.rules.update",
+		API:         APIV2,
+		Method:      http.MethodPut,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/v2/api/site/{site}/trafficrules/{ruleId}",
+		Summary:     "Update an internal v2 traffic rule.",
+		Tags:        []string{"traffic", "firewall", "security", "write"},
+		PathParams:  []Param{paramSiteRef, {Name: "ruleId", In: "path", Required: true, Description: "Traffic rule _id from v2.traffic.rules."}},
+		RiskNote:    "Modifying traffic rules immediately affects matching client or network traffic.",
+	},
+	{
+		ID:          "v2.traffic.rules.delete",
+		API:         APIV2,
+		Method:      http.MethodDelete,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/v2/api/site/{site}/trafficrules/{ruleId}",
+		Summary:     "Delete an internal v2 traffic rule.",
+		Tags:        []string{"traffic", "firewall", "security", "write"},
+		PathParams:  []Param{paramSiteRef, {Name: "ruleId", In: "path", Required: true, Description: "Traffic rule _id from v2.traffic.rules."}},
+		RiskNote:    "Deleting a traffic rule immediately removes its block or QoS action.",
+	},
+	{
+		ID:          "legacy.rest.portforward.create",
+		API:         APILegacy,
+		Method:      http.MethodPost,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/api/s/{site}/rest/portforward",
+		Summary:     "Create a WAN port forwarding rule.",
+		Tags:        []string{"firewall", "nat", "portforward", "write"},
+		PathParams:  []Param{paramSiteRef},
+		RiskNote:    "Exposes an internal host/port on the WAN interface.",
+	},
+	{
+		ID:          "legacy.rest.portforward.update",
+		API:         APILegacy,
+		Method:      http.MethodPut,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/api/s/{site}/rest/portforward/{ruleId}",
+		Summary:     "Update an existing WAN port forwarding rule.",
+		Tags:        []string{"firewall", "nat", "portforward", "write"},
+		PathParams:  []Param{paramSiteRef, {Name: "ruleId", In: "path", Required: true, Description: "Port forward _id from legacy.rest.portforward."}},
+		RiskNote:    "Changes WAN port exposure immediately.",
+	},
+	{
+		ID:          "legacy.rest.portforward.delete",
+		API:         APILegacy,
+		Method:      http.MethodDelete,
+		Write:       true,
+		Destructive: true,
+		Path:        "/proxy/network/api/s/{site}/rest/portforward/{ruleId}",
+		Summary:     "Delete a WAN port forwarding rule.",
+		Tags:        []string{"firewall", "nat", "portforward", "write"},
+		PathParams:  []Param{paramSiteRef, {Name: "ruleId", In: "path", Required: true, Description: "Port forward _id from legacy.rest.portforward."}},
+		RiskNote:    "Immediately closes the forwarded WAN port.",
+	},
 }
 
 var (
 	endpointByID      map[string]Endpoint
 	readOnlyPostPaths map[string]bool
+	writeMethodPaths  map[string]bool
 )
 
 func init() {
 	endpointByID = make(map[string]Endpoint, len(endpoints))
 	readOnlyPostPaths = make(map[string]bool)
+	writeMethodPaths = make(map[string]bool)
 	for _, ep := range endpoints {
 		endpointByID[ep.ID] = ep
-		if ep.Method == http.MethodPost && ep.ReadOnlyPost {
+		if !ep.Write && ep.Method == http.MethodPost && ep.ReadOnlyPost {
 			readOnlyPostPaths[ep.Path] = true
+		}
+		if ep.Write {
+			writeMethodPaths[ep.Method+" "+ep.Path] = true
 		}
 	}
 }
@@ -847,10 +1096,50 @@ func AllEndpoints() []Endpoint {
 	return out
 }
 
-// LookupEndpoint finds an endpoint by its exact catalogue ID.
+// AllReadEndpoints returns a copy of every read-only endpoint in the catalogue.
+func AllReadEndpoints() []Endpoint {
+	var out []Endpoint
+	for _, ep := range endpoints {
+		if !ep.Write {
+			out = append(out, cloneEndpoint(ep))
+		}
+	}
+	return out
+}
+
+// AllWriteEndpoints returns a copy of every allowlisted write endpoint in the catalogue.
+func AllWriteEndpoints() []Endpoint {
+	var out []Endpoint
+	for _, ep := range endpoints {
+		if ep.Write {
+			out = append(out, cloneEndpoint(ep))
+		}
+	}
+	return out
+}
+
+// LookupEndpoint finds any endpoint (read or write) by its exact catalogue ID.
 func LookupEndpoint(id string) (Endpoint, bool) {
 	ep, ok := endpointByID[strings.TrimSpace(id)]
 	if !ok {
+		return Endpoint{}, false
+	}
+	return cloneEndpoint(ep), true
+}
+
+// LookupReadEndpoint finds a read-only endpoint by its exact catalogue ID.
+func LookupReadEndpoint(id string) (Endpoint, bool) {
+	ep, ok := endpointByID[strings.TrimSpace(id)]
+	if !ok || ep.Write {
+		return Endpoint{}, false
+	}
+	return cloneEndpoint(ep), true
+}
+
+// LookupWriteEndpoint finds an allowlisted write endpoint by its exact catalogue ID.
+func LookupWriteEndpoint(id string) (Endpoint, bool) {
+	ep, ok := endpointByID[strings.TrimSpace(id)]
+	if !ok || !ep.Write {
 		return Endpoint{}, false
 	}
 	return cloneEndpoint(ep), true
@@ -872,12 +1161,29 @@ func apiRank(api APITier) int {
 // SearchEndpoints filters the catalogue by free-text query tokens, optional API
 // tier ("v1", "v2", "legacy"), and optional tag. Results prefer v1 over v2 over legacy.
 func SearchEndpoints(query, apiFilter, tagFilter string) []Endpoint {
+	return SearchEndpointsAccess(query, apiFilter, tagFilter, "all")
+}
+
+// SearchEndpointsAccess filters the catalogue by query tokens, API tier, tag,
+// and access ("all", "read", or "write").
+func SearchEndpointsAccess(query, apiFilter, tagFilter, access string) []Endpoint {
 	apiFilter = strings.ToLower(strings.TrimSpace(apiFilter))
 	tagFilter = strings.ToLower(strings.TrimSpace(tagFilter))
+	access = strings.ToLower(strings.TrimSpace(access))
 	tokens := strings.Fields(strings.ToLower(query))
 
 	var matches []Endpoint
 	for _, ep := range endpoints {
+		switch access {
+		case "read":
+			if ep.Write {
+				continue
+			}
+		case "write":
+			if !ep.Write {
+				continue
+			}
+		}
 		if apiFilter != "" && strings.ToLower(string(ep.API)) != apiFilter {
 			continue
 		}
@@ -926,4 +1232,8 @@ func matchesTokens(ep Endpoint, tokens []string) bool {
 
 func isAllowedReadOnlyPostTemplate(templatePath string) bool {
 	return readOnlyPostPaths[templatePath]
+}
+
+func isAllowedWriteTemplate(method, templatePath string) bool {
+	return writeMethodPaths[method+" "+templatePath]
 }

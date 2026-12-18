@@ -6,7 +6,7 @@ Needs Container Manager and an x86-64 NAS.
 
 1. **Automatic release & image.** Every push to `main` runs CI and security scans and automatically tags and publishes a SemVer release (starting at `1.0.0`, bumping minor on `feat:` commits, major on `BREAKING CHANGE:` / `!:` commits, and patch otherwise). The Release workflow builds `ghcr.io/patrickdomnick/unifi-mcp:<version>` (plus major.minor, major, and `latest` tags) with SBOM and provenance attestations.
 2. **Let the NAS download it.** While the package is private, the NAS must sign in to `ghcr.io` with a GitHub token that can only read packages. Enter it on the NAS yourself.
-3. **Create the project folder** on the NAS, for example `docker/unifi-mcp`, with `compose.yaml` and a `.env` based on `.env.example`. Set `VERSION` to the exact version.
+3. **Create the project folder** on the NAS, for example `docker/unifi-mcp`, with `compose.yaml` and a `.env` based on `.env.example`. Set `VERSION` to the exact version. Leave `ALLOW_WRITES=false` by default; only set `ALLOW_WRITES=true` after taking a fresh UniFi console backup, keeping out-of-band LAN access available, and restricting proxy access to trusted clients.
 4. **Add the credentials.** Copy your local `secrets` folder into the project folder. Make it readable only by the user whose IDs are in `PUID` and `PGID`. Avoid shared folders that other people can open.
 5. **Start it** in Container Manager as a project. The container should become healthy.
 6. **Add HTTPS.** In DSM's reverse proxy settings, forward an HTTPS hostname to `http://localhost:8081`. The container itself is not reachable from the network.

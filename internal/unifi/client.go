@@ -58,19 +58,26 @@ type SiteInfo struct {
 	Name              string `json:"name"`
 }
 
-// Client talks to a local UniFi Network console over HTTPS using read-only calls.
+// Client talks to a local UniFi Network console over HTTPS.
 type Client struct {
-	baseURL    *url.URL
-	apiKey     config.Secret
-	httpClient *http.Client
-	log        *slog.Logger
+	baseURL     *url.URL
+	apiKey      config.Secret
+	httpClient  *http.Client
+	log         *slog.Logger
+	allowWrites bool
+	plans       *planStore
 
 	siteMu      sync.Mutex
 	cachedSites []SiteInfo
 	sitesExpiry time.Time
 }
 
-// NewClient constructs a read-only UniFi client from cfg.
+// WritesEnabled reports whether opt-in two-step writes are enabled.
+func (c *Client) WritesEnabled() bool {
+	return c != nil && c.allowWrites
+}
+
+// NewClient constructs a UniFi client from cfg. Writes remain disabled unless cfg.AllowWrites is true.
 func NewClient(cfg *config.Config, log *slog.Logger) (*Client, error) {
 	if cfg == nil {
 		return nil, errors.New("config is required")
@@ -125,15 +132,20 @@ func NewClient(cfg *config.Config, log *slog.Logger) (*Client, error) {
 				return http.ErrUseLastResponse
 			},
 		},
-		log: log,
+		log:         log,
+		allowWrites: cfg.AllowWrites,
+		plans:       newPlanStore(),
 	}, nil
 }
 
 // Call invokes a registered read-only UniFi endpoint and returns a sanitized,
 // paged, size-bounded result.
 func (c *Client) Call(ctx context.Context, endpointID string, opts CallOptions) (CallResult, error) {
-	ep, ok := LookupEndpoint(endpointID)
+	ep, ok := LookupReadEndpoint(endpointID)
 	if !ok {
+		if _, isWrite := LookupWriteEndpoint(endpointID); isWrite {
+			return CallResult{}, fmt.Errorf("%w: %s is a write endpoint; use unifi_plan_write and unifi_apply_write", ErrWriteNotAllowed, endpointID)
+		}
 		return CallResult{}, fmt.Errorf("%w: %q", ErrUnknownEndpoint, endpointID)
 	}
 	if ep.Method == http.MethodGet && opts.Body != nil {
@@ -246,6 +258,20 @@ func (c *Client) doJSON(ctx context.Context, endpointID, method, templatePath, r
 	if !allowed {
 		return nil, fmt.Errorf("%w: %s %s", ErrWriteNotAllowed, method, templatePath)
 	}
+	return c.execJSON(ctx, endpointID, method, resolvedPath, query, body)
+}
+
+func (c *Client) doWriteJSON(ctx context.Context, endpointID, method, templatePath, resolvedPath string, query url.Values, body any) (any, error) {
+	if !c.WritesEnabled() {
+		return nil, ErrWritesDisabled
+	}
+	if !isAllowedWriteTemplate(method, templatePath) {
+		return nil, fmt.Errorf("%w: %s %s", ErrWriteNotAllowed, method, templatePath)
+	}
+	return c.execJSON(ctx, endpointID, method, resolvedPath, query, body)
+}
+
+func (c *Client) execJSON(ctx context.Context, endpointID, method, resolvedPath string, query url.Values, body any) (any, error) {
 	if !strings.HasPrefix(resolvedPath, "/proxy/network/") {
 		return nil, fmt.Errorf("%w: unexpected path prefix", ErrInvalidParam)
 	}

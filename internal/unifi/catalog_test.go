@@ -27,16 +27,31 @@ func TestCatalogInvariants(t *testing.T) {
 		}
 		switch ep.Method {
 		case http.MethodGet:
-			if ep.ReadOnlyPost {
-				t.Errorf("%s has GET with ReadOnlyPost=true", ep.ID)
+			if ep.ReadOnlyPost || ep.Write {
+				t.Errorf("%s has GET with ReadOnlyPost=%v Write=%v", ep.ID, ep.ReadOnlyPost, ep.Write)
 			}
 		case http.MethodPost:
-			if !ep.ReadOnlyPost || !isAllowedReadOnlyPostTemplate(ep.Path) {
-				t.Errorf("%s POST endpoint is not marked/allowlisted as ReadOnlyPost", ep.ID)
+			if ep.Write {
+				if ep.ReadOnlyPost || !isAllowedWriteTemplate(ep.Method, ep.Path) {
+					t.Errorf("%s write POST endpoint inconsistent", ep.ID)
+				}
+			} else if !ep.ReadOnlyPost || !isAllowedReadOnlyPostTemplate(ep.Path) {
+				t.Errorf("%s read POST endpoint is not marked/allowlisted as ReadOnlyPost", ep.ID)
+			}
+		case http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if !ep.Write || !isAllowedWriteTemplate(ep.Method, ep.Path) {
+				t.Errorf("%s %s endpoint must be marked Write and allowlisted", ep.ID, ep.Method)
 			}
 		default:
 			t.Errorf("%s uses disallowed method %q", ep.ID, ep.Method)
 		}
+	}
+
+	if len(AllReadEndpoints())+len(AllWriteEndpoints()) != len(all) {
+		t.Error("read + write endpoints do not partition catalogue")
+	}
+	if len(AllWriteEndpoints()) == 0 {
+		t.Error("expected write endpoints in catalogue")
 	}
 }
 
@@ -78,5 +93,24 @@ func TestLookupEndpointReturnsCopy(t *testing.T) {
 
 	if _, ok := LookupEndpoint("does.not.exist"); ok {
 		t.Error("LookupEndpoint found unknown endpoint")
+	}
+
+	if _, ok := LookupReadEndpoint("legacy.rest.users.update"); ok {
+		t.Error("LookupReadEndpoint must not return write endpoint")
+	}
+	if _, ok := LookupWriteEndpoint("v1.devices.list"); ok {
+		t.Error("LookupWriteEndpoint must not return read endpoint")
+	}
+	if _, ok := LookupWriteEndpoint("legacy.rest.users.update"); !ok {
+		t.Error("LookupWriteEndpoint did not find legacy.rest.users.update")
+	}
+	writes := SearchEndpointsAccess("fixedip", "", "", "write")
+	if len(writes) == 0 {
+		t.Error("SearchEndpointsAccess write filter returned no results")
+	}
+	for _, ep := range writes {
+		if !ep.Write {
+			t.Errorf("got read endpoint %s when filtering access=write", ep.ID)
+		}
 	}
 }
