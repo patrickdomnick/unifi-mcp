@@ -19,7 +19,7 @@ MCP server in Go for a local UniFi console. It runs as a container on a Synology
 
 ## Rules
 
-**Private data.** The repository is meant to become public, including its history.
+**Private data.** The repository is public, including its history.
 - Never commit anything taken from a real system: names, serial numbers, MAC or IP addresses, hostnames, usernames, captured responses. Captures go in `/captures`, which git ignores.
 - Write test data by hand. Use 192.0.2.x, 198.51.100.x, 203.0.113.x, MACs starting 00:00:5e:00:53 and example.com.
 - Do not weaken `privacycheck` or skip the hook to get a commit through.

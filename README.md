@@ -2,7 +2,7 @@
 
 A small [MCP](https://modelcontextprotocol.io) server for a local UniFi console. It aims to reach everything the console's API offers through a few general tools, instead of one hand-written tool per feature.
 
-**Status:** read-only UniFi client, endpoint catalogue, and MCP tools are implemented and tested against a real UniFi Network 11 console. Deployment to a NAS has not been tried yet.
+**Status:** read-only UniFi client, endpoint catalogue, MCP tools, and opt-in two-step write planning (`ALLOW_WRITES=true`) are implemented and tested against a real UniFi Network 11 console.
 
 ## Tools
 
