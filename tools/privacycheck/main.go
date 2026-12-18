@@ -101,6 +101,7 @@ func allowedEmail(email string) bool {
 }
 
 func git(args ...string) ([]byte, error) {
+	// #nosec G204 -- invokes git with fixed subcommands from this CLI
 	cmd := exec.Command("git", args...)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()

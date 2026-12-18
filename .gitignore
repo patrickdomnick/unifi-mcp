@@ -1,6 +1,8 @@
 # Credentials and local settings
 /secrets/
 .env
+.env.*
+!.env.example
 *.pem
 *.key
 CLAUDE.local.md

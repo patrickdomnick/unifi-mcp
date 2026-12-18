@@ -13,6 +13,7 @@ MCP server in Go for a local UniFi console. It runs as a container on a Synology
 
 - `cmd/unifi-mcp`: startup, shutdown and the container health check
 - `internal/config`: environment settings and credential files. `upstream.go` lists what UniFi needs.
+- `internal/unifi`: read-only UniFi client, endpoint catalogue, response sanitizer, paging, and shortcut helpers
 - `internal/server`: token check and MCP tools
 - `tools/privacycheck`: finds real network details in files or history
 
@@ -43,8 +44,9 @@ A few general tools instead of hundreds:
 
 ## UniFi API notes
 
-Starting points from general knowledge. Confirm each against the real console before relying on it.
-- The official local API is under `/proxy/network/integration/v1/` and uses an `X-API-KEY` header. The Network application's Integrations page documents the installed version.
-- The older internal API is under `/proxy/network/api/s/{site}/` and `/proxy/network/v2/api/site/{site}/`. It covers more, but is undocumented and changes between versions. Prefer the official API where both work. Check whether the API key is accepted here, too.
-- Only `GET` counts as a read. Some internal `POST` endpoints only read data; allow those one by one.
-- The console usually has a self-signed certificate. Trust it through `upstream_ca.pem`; never turn verification off.
+Confirmed against a local UniFi Network 11 console:
+- The official local Integration API is under `/proxy/network/integration/v1/` and uses an `X-API-KEY` header. Official `v1` endpoints paginate with `offset`/`limit`/`totalCount` and support `filter`.
+- The internal APIs under `/proxy/network/api/s/{site}/` (`legacy`) and `/proxy/network/v2/api/site/{site}/` (`v2`) also accept `X-API-KEY`. Prefer the official `v1` API where both work. Note that `legacy` `stat/alarm` and `stat/event` return 404 on Network 11; system logs are queried via `POST /proxy/network/v2/api/site/{site}/system-log/all`.
+- Only `GET` counts as a read, plus explicitly allowlisted read-only `POST` endpoints (`v2.system_log.query`). Enforce this in `internal/unifi` as well as in tool annotations.
+- Upstream responses contain sensitive fields (`x_passphrase`, `x_iapp_key`, `x_authkey`, `syslog_key`, `private_preshared_keys`, etc.) that `internal/unifi.Sanitize` scrubs before returning results.
+- The console usually has a self-signed certificate (or a domain certificate). Trust self-signed setups through `upstream_ca.pem`; never turn verification off.

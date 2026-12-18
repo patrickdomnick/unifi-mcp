@@ -1,13 +1,21 @@
 package config
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 var testToken = strings.Repeat("t", minTokenLength)
@@ -81,5 +89,47 @@ func TestSecretNeverPrints(t *testing.T) {
 	out := fmt.Sprintf("%v %+v %#v %s %q", s, struct{ S Secret }{s}, s, s, s) + string(b)
 	if strings.Contains(out, "hunter2") {
 		t.Errorf("secret leaked: %s", out)
+	}
+}
+
+func testSelfSignedPEM(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "unifi.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func TestLoadUpstreamCA(t *testing.T) {
+	validPEM := testSelfSignedPEM(t)
+	dir := secretsDir(t, map[string]string{
+		tokenFile: testToken,
+		caFile:    validPEM,
+	})
+	cfg, err := Load(env(map[string]string{"SECRETS_DIR": dir}))
+	if err != nil {
+		t.Fatalf("Load with valid PEM failed: %v", err)
+	}
+	if len(cfg.UpstreamCA) == 0 {
+		t.Error("UpstreamCA was not loaded")
+	}
+
+	badDir := secretsDir(t, map[string]string{
+		tokenFile: testToken,
+		caFile:    "not a certificate",
+	})
+	if _, err := Load(env(map[string]string{"SECRETS_DIR": badDir})); err == nil {
+		t.Error("Load with invalid PEM succeeded, want an error")
 	}
 }

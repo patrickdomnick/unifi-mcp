@@ -2,6 +2,7 @@
 package config
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -91,14 +92,28 @@ func Load(getenv func(string) string) (*Config, error) {
 		return nil, err
 	}
 	if ca != "" {
-		cfg.UpstreamCA = []byte(ca.Reveal())
+		pemBytes := []byte(ca.Reveal())
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, fmt.Errorf("%s does not contain a valid PEM certificate", caFile)
+		}
+		cfg.UpstreamCA = pemBytes
 	}
 	return cfg, nil
 }
 
 // readSecret returns "" if the file does not exist.
 func readSecret(dir, name string) (Secret, error) {
-	b, err := os.ReadFile(filepath.Join(dir, name))
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("opening secrets directory: %w", err)
+	}
+	defer root.Close()
+
+	b, err := root.ReadFile(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}

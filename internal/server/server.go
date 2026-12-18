@@ -13,11 +13,20 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/patrickdomnick/unifi-mcp/internal/config"
+	"github.com/patrickdomnick/unifi-mcp/internal/unifi"
 )
 
 // Handler serves MCP on /mcp, behind the bearer token, and an open /healthz.
 func Handler(cfg *config.Config, version string, log *slog.Logger) http.Handler {
-	s := newMCPServer(cfg, version)
+	var client *unifi.Client
+	if len(cfg.Missing) == 0 {
+		var err error
+		client, err = unifi.NewClient(cfg, log)
+		if err != nil {
+			log.Warn("failed to initialize UniFi client", "err", err)
+		}
+	}
+	s := newMCPServer(cfg, version, client)
 	mcpHandler := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return s },
 		&mcp.StreamableHTTPOptions{Stateless: true, Logger: log},
@@ -54,20 +63,22 @@ type statusOutput struct {
 	Missing            []string `json:"missing" jsonschema:"settings or credential files still to be provided"`
 }
 
-func newMCPServer(cfg *config.Config, version string) *mcp.Server {
+func newMCPServer(cfg *config.Config, version string, client *unifi.Client) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "unifi-mcp", Version: version}, nil)
 	closedWorld := false
+	notDestructive := false
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "server_status",
 		Description: "Report this MCP server's version and whether its UniFi connection is configured. Does not contact UniFi.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closedWorld},
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: &notDestructive, IdempotentHint: true, OpenWorldHint: &closedWorld},
 	}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, statusOutput, error) {
 		return nil, statusOutput{
 			Version:            version,
 			Mode:               "read-only",
-			UpstreamConfigured: len(cfg.Missing) == 0,
+			UpstreamConfigured: client != nil && len(cfg.Missing) == 0,
 			Missing:            append([]string{}, cfg.Missing...),
 		}, nil
 	})
+	registerUniFiTools(s, cfg, client)
 	return s
 }

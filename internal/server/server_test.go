@@ -1,26 +1,147 @@
 package server
 
 import (
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/patrickdomnick/unifi-mcp/internal/config"
+	"github.com/patrickdomnick/unifi-mcp/internal/unifi"
 )
 
 const testToken = "made-up-token-for-tests-only-0123456789"
+const testUniFiKey = "made-up-unifi-key-for-tests-only"
 
-func testServer(t *testing.T) *httptest.Server {
+func testServerWithConfig(t *testing.T, cfg *config.Config) *httptest.Server {
 	t.Helper()
-	cfg := &config.Config{Token: testToken, Missing: []string{"something"}}
 	ts := httptest.NewServer(Handler(cfg, "test", slog.New(slog.DiscardHandler)))
 	t.Cleanup(ts.Close)
 	return ts
+}
+
+func testServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return testServerWithConfig(t, &config.Config{Token: testToken, Missing: []string{"something"}})
+}
+
+func mockUniFiServer(t *testing.T) *config.Config {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /proxy/network/integration/v1/info", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"applicationVersion": "11.0.104"})
+	})
+	mux.HandleFunc("GET /proxy/network/integration/v1/sites", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"offset": 0, "limit": 200, "count": 1, "totalCount": 1,
+			"data": []any{
+				map[string]any{
+					"id":                "11111111-1111-4111-8111-111111111111",
+					"internalReference": "default",
+					"name":              "Default",
+				},
+			},
+		})
+	})
+	mux.HandleFunc("GET /proxy/network/integration/v1/sites/11111111-1111-4111-8111-111111111111/devices", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"offset": 0, "limit": 200, "count": 1, "totalCount": 1,
+			"data": []any{
+				map[string]any{
+					"id":         "22222222-2222-4222-8222-222222222222",
+					"name":       "Office AP",
+					"model":      "U7 Lite",
+					"macAddress": "00:00:5e:00:53:01",
+					"ipAddress":  "192.0.2.10",
+					"state":      "ONLINE",
+					"supported":  true,
+				},
+			},
+		})
+	})
+	mux.HandleFunc("GET /proxy/network/integration/v1/sites/11111111-1111-4111-8111-111111111111/clients", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"offset": 0, "limit": 200, "count": 1, "totalCount": 1,
+			"data": []any{
+				map[string]any{
+					"id":         "33333333-3333-4333-8333-333333333333",
+					"name":       "Laptop",
+					"ipAddress":  "192.0.2.50",
+					"macAddress": "00:00:5e:00:53:10",
+					"type":       "WIRELESS",
+				},
+			},
+		})
+	})
+	mux.HandleFunc("GET /proxy/network/v2/api/site/default/clients/active", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]any{
+			map[string]any{
+				"id":           "33333333-3333-4333-8333-333333333333",
+				"display_name": "Laptop",
+				"ip":           "192.0.2.50",
+				"mac":          "00:00:5e:00:53:10",
+				"type":         "WIRELESS",
+				"network_name": "Default",
+			},
+		})
+	})
+	mux.HandleFunc("GET /proxy/network/integration/v1/sites/11111111-1111-4111-8111-111111111111/networks", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"offset": 0, "limit": 200, "count": 1, "totalCount": 1,
+			"data": []any{map[string]any{"id": "net-1", "name": "Default", "enabled": true}},
+		})
+	})
+	mux.HandleFunc("GET /proxy/network/integration/v1/sites/11111111-1111-4111-8111-111111111111/wifi/broadcasts", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"offset": 0, "limit": 200, "count": 1, "totalCount": 1,
+			"data": []any{map[string]any{"id": "wifi-1", "name": "CorpWiFi", "x_passphrase": "secret-password"}},
+		})
+	})
+	mux.HandleFunc("GET /proxy/network/integration/v1/sites/11111111-1111-4111-8111-111111111111/wans", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"offset": 0, "limit": 200, "count": 1, "totalCount": 1,
+			"data": []any{map[string]any{"id": "wan-1", "name": "WAN1"}},
+		})
+	})
+	mux.HandleFunc("GET /proxy/network/integration/v1/sites/11111111-1111-4111-8111-111111111111/dns/policies", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"offset": 0, "limit": 200, "count": 0, "totalCount": 0,
+			"data": []any{},
+		})
+	})
+	mux.HandleFunc("GET /proxy/network/api/s/default/stat/sysinfo", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"meta": map[string]any{"rc": "ok"},
+			"data": []any{map[string]any{"console_display_version": "4.1.0", "ubnt_device_type": "UDMPRO", "uptime": 100}},
+		})
+	})
+	mux.HandleFunc("GET /proxy/network/api/s/default/stat/health", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"meta": map[string]any{"rc": "ok"},
+			"data": []any{map[string]any{"subsystem": "wan", "status": "ok"}},
+		})
+	})
+
+	upstream := httptest.NewTLSServer(mux)
+	t.Cleanup(upstream.Close)
+	u, _ := url.Parse(upstream.URL)
+	cert := upstream.Certificate()
+	_ = x509.NewCertPool()
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+	return &config.Config{
+		Token:           testToken,
+		UpstreamURL:     u,
+		UpstreamSecrets: map[string]config.Secret{"unifi_api_key": testUniFiKey},
+		UpstreamCA:      caPEM,
+	}
 }
 
 func TestRejectsBadTokens(t *testing.T) {
@@ -70,9 +191,8 @@ func (withToken) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// TestStatusTool goes through a real MCP client, so it covers the whole path.
-func TestStatusTool(t *testing.T) {
-	ts := testServer(t)
+func connectMCP(t *testing.T, ts *httptest.Server) *mcp.ClientSession {
+	t.Helper()
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
 	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{
 		Endpoint:             ts.URL + "/mcp",
@@ -82,31 +202,138 @@ func TestStatusTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer session.Close()
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
 
-	tools, err := session.ListTools(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tool := range tools.Tools {
-		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
-			t.Errorf("tool %s is not marked read-only", tool.Name)
-		}
-	}
-
-	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "server_status"})
-	if err != nil {
-		t.Fatal(err)
+func decodeStructured[T any](t *testing.T, res *mcp.CallToolResult) T {
+	t.Helper()
+	if res.IsError {
+		t.Fatalf("tool returned error result: %+v", res.Content)
 	}
 	b, err := json.Marshal(res.StructuredContent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got statusOutput
-	if err := json.Unmarshal(b, &got); err != nil {
+	var out T
+	if err := json.Unmarshal(b, &out); err != nil {
 		t.Fatal(err)
 	}
+	return out
+}
+
+// TestStatusAndCatalogueWhenUnconfigured verifies tools and read-only annotations without upstream.
+func TestStatusAndCatalogueWhenUnconfigured(t *testing.T) {
+	session := connectMCP(t, testServer(t))
+
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTools := []string{
+		"server_status",
+		"unifi_search_endpoints",
+		"unifi_describe_endpoint",
+		"unifi_call",
+		"unifi_overview",
+		"unifi_list_devices",
+		"unifi_list_clients",
+		"unifi_network_summary",
+	}
+	var gotNames []string
+	for _, tool := range tools.Tools {
+		gotNames = append(gotNames, tool.Name)
+		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+			t.Errorf("tool %s is not marked read-only", tool.Name)
+		}
+	}
+	for _, want := range wantTools {
+		if !slices.Contains(gotNames, want) {
+			t.Errorf("missing tool %s (got %v)", want, gotNames)
+		}
+	}
+
+	got := decodeStructured[statusOutput](t, mustCall(t, session, "server_status", nil))
 	if got.Version != "test" || got.Mode != "read-only" || got.UpstreamConfigured {
 		t.Errorf("unexpected status: %+v", got)
 	}
+
+	searchOut := decodeStructured[searchEndpointsOutput](t, mustCall(t, session, "unifi_search_endpoints", map[string]any{
+		"query": "devices",
+		"api":   "v1",
+	}))
+	if searchOut.Count == 0 {
+		t.Fatal("expected v1 device endpoints from unifi_search_endpoints")
+	}
+
+	descOut := decodeStructured[describeEndpointOutput](t, mustCall(t, session, "unifi_describe_endpoint", map[string]any{
+		"endpoint_id": "v1.devices.list",
+	}))
+	if descOut.Endpoint.ID != "v1.devices.list" {
+		t.Errorf("unexpected describe output: %+v", descOut)
+	}
+
+	// Upstream-requiring tool should return an error tool result, not fail transport.
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "unifi_overview"})
+	if err != nil {
+		t.Fatalf("unexpected transport error: %v", err)
+	}
+	if !res.IsError {
+		t.Error("expected IsError=true when calling unifi_overview unconfigured")
+	}
+}
+
+func TestEndToEndUniFiTools(t *testing.T) {
+	session := connectMCP(t, testServerWithConfig(t, mockUniFiServer(t)))
+
+	status := decodeStructured[statusOutput](t, mustCall(t, session, "server_status", nil))
+	if !status.UpstreamConfigured {
+		t.Fatalf("expected UpstreamConfigured=true, got %+v", status)
+	}
+
+	ov := decodeStructured[unifi.OverviewResult](t, mustCall(t, session, "unifi_overview", nil))
+	if ov.ApplicationVersion != "11.0.104" || ov.Devices.Total != 1 || ov.Clients.Total != 1 {
+		t.Errorf("unexpected overview: %+v", ov)
+	}
+
+	devs := decodeStructured[unifi.DevicesResult](t, mustCall(t, session, "unifi_list_devices", map[string]any{
+		"state": "ONLINE",
+	}))
+	if devs.TotalCount != 1 || devs.Devices[0].Name != "Office AP" {
+		t.Errorf("unexpected devices: %+v", devs)
+	}
+
+	clients := decodeStructured[unifi.ClientsResult](t, mustCall(t, session, "unifi_list_clients", map[string]any{
+		"search": "laptop",
+	}))
+	if clients.TotalCount != 1 || clients.Clients[0].IPAddress != "192.0.2.50" {
+		t.Errorf("unexpected clients: %+v", clients)
+	}
+
+	netSum := decodeStructured[unifi.NetworkSummaryResult](t, mustCall(t, session, "unifi_network_summary", nil))
+	if netSum.Counts.Networks != 1 || netSum.Counts.WiFiBroadcasts != 1 {
+		t.Errorf("unexpected network summary: %+v", netSum)
+	}
+
+	callRes := decodeStructured[unifi.CallResult](t, mustCall(t, session, "unifi_call", map[string]any{
+		"endpoint_id": "v1.wifi.list",
+		"limit":       10,
+	}))
+	items := callRes.Data.([]any)
+	wifi := items[0].(map[string]any)
+	if wifi["x_passphrase"] != "[redacted]" {
+		t.Errorf("x_passphrase was not redacted in unifi_call: %+v", wifi)
+	}
+}
+
+func mustCall(t *testing.T, session *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
+	res, err := session.CallTool(t.Context(), &mcp.CallToolParams{
+		Name:      name,
+		Arguments: args,
+	})
+	if err != nil {
+		t.Fatalf("CallTool(%s) failed: %v", name, err)
+	}
+	return res
 }

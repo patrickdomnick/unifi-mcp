@@ -2,7 +2,18 @@
 
 A small [MCP](https://modelcontextprotocol.io) server for a local UniFi console. It aims to reach everything the console's API offers through a few general tools, instead of one hand-written tool per feature.
 
-**Status:** early. The server and its token check work. Deployment to a NAS has not been tried yet. The UniFi connection is not built yet; the only tool is `server_status`.
+**Status:** read-only UniFi client, endpoint catalogue, and MCP tools are implemented and tested against a real UniFi Network 11 console. Deployment to a NAS has not been tried yet.
+
+## Tools
+
+- `server_status` — report server version, read-only mode, and configuration status
+- `unifi_search_endpoints` — search the read-only UniFi API catalogue by keyword, API tier (`v1`, `v2`, `legacy`), or tag
+- `unifi_describe_endpoint` — inspect an endpoint's path, parameters, and paging behavior
+- `unifi_call` — call any catalogued read-only endpoint with automatic site resolution, secret redaction, pagination, field filtering, and response size caps
+- `unifi_overview` — console/application version, subsystem health, and device/client counts
+- `unifi_list_devices` — adopted devices with optional state filter and CPU/memory/uptime stats
+- `unifi_list_clients` — active clients with search, wired/wireless filter, network/SSID filter, and pagination
+- `unifi_network_summary` — combined summary of LANs/VLANs, WiFi broadcasts, WANs, and DNS policies
 
 ## Run it on your computer
 
@@ -42,3 +53,5 @@ To run it on a NAS, see [docs/deploy.md](docs/deploy.md).
 - The server is read-only.
 - Do not expose it to the internet.
 - `tools/privacycheck` and gitleaks run before each commit and in CI, to keep credentials and details of real networks out of the repository.
+- CI also runs `govulncheck`, `gosec`, and Trivy (config + container image) scans on every push, PR, and weekly schedule.
+- Dependabot checks Go modules, GitHub Actions, and Docker base images daily with a 2-day release cooldown and auto-merges passing PRs into `main`, triggering an automatic SemVer release and GHCR image build (starting at `v1.0.0`).

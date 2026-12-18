@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
   workflow_call:
 
 permissions:
@@ -32,6 +35,8 @@ jobs:
         run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --redact --no-banner
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Static security scan (gosec)
+        run: go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 ./...
 
   image:
     runs-on: ubuntu-latest
@@ -39,7 +44,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Dockerfile and compose config scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: "."
+          severity: HIGH,CRITICAL
+          exit-code: "1"
       - run: docker build -t app:ci .
+      - name: Container image vulnerability scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: app:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
       - name: Container starts, is healthy and refuses requests without a token
         run: |
           mkdir secrets
