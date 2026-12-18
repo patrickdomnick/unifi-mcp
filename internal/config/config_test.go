@@ -32,9 +32,12 @@ func TestLoadComplete(t *testing.T) {
 	for _, name := range upstreamSecrets {
 		files[name] = "made-up\n"
 	}
-	cfg, err := Load(env(map[string]string{"SECRETS_DIR": secretsDir(t, files), urlEnv: "https://192.0.2.1"}))
+	cfg, err := Load(env(map[string]string{"SECRETS_DIR": secretsDir(t, files), urlEnv: "https://192.0.2.1", tlsNameEnv: "example.com"}))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.UpstreamTLSName != "example.com" {
+		t.Errorf("UpstreamTLSName = %q", cfg.UpstreamTLSName)
 	}
 	if cfg.Token.Reveal() != testToken {
 		t.Error("token was not trimmed")

@@ -1,0 +1,93 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Made-up API for tests", "version": "0.0.1"},
+  "paths": {
+    "/v1/sites": {
+      "get": {
+        "operationId": "listSites", "summary": "List sites", "tags": ["Sites"],
+        "parameters": [
+          {"name": "offset", "in": "query", "required": false, "schema": {"type": "integer"}},
+          {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer"}}
+        ],
+        "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Site page"}}}}}
+      }
+    },
+    "/v1/sites/{siteId}/clients": {
+      "get": {
+        "operationId": "listClients", "summary": "List clients", "tags": ["Clients"],
+        "description": "Devices that are connected, by cable or WiFi.",
+        "parameters": [
+          {"name": "siteId", "in": "path", "required": true, "schema": {"type": "string", "format": "uuid"}},
+          {"name": "offset", "in": "query", "required": false, "schema": {"type": "integer"}},
+          {"name": "limit", "in": "query", "required": false, "schema": {"type": "integer"}},
+          {"name": "filter", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {"200": {"content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/v1/sites/{siteId}/wifi/broadcasts/{wifiId}": {
+      "get": {
+        "operationId": "getWifi", "summary": "Get WiFi network", "tags": ["WiFi"],
+        "parameters": [
+          {"name": "siteId", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "wifiId", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Wifi"}}}}}
+      },
+      "delete": {
+        "operationId": "deleteWifi", "summary": "Delete WiFi network", "tags": ["WiFi"],
+        "parameters": [
+          {"name": "siteId", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "wifiId", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {"200": {"description": "Deleted"}}
+      }
+    },
+    "/v1/sites/{siteId}/hotspot/vouchers": {
+      "get": {
+        "operationId": "listVouchers", "summary": "List vouchers", "tags": ["Hotspot"],
+        "parameters": [{"name": "siteId", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {"200": {"content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/v1/../../api/logout": {
+      "get": {"operationId": "escapes", "summary": "Path that leaves the API", "responses": {}}
+    }
+  },
+  "components": {
+    "schemas": {
+      "Site page": {
+        "type": "object",
+        "properties": {
+          "totalCount": {"type": "integer"},
+          "data": {"type": "array", "items": {"$ref": "#/components/schemas/Site"}}
+        }
+      },
+      "Site": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string", "format": "uuid"},
+          "parent": {"$ref": "#/components/schemas/Site"}
+        }
+      },
+      "Wifi": {
+        "type": "object",
+        "discriminator": {
+          "propertyName": "type",
+          "mapping": {"STANDARD": "#/components/schemas/StandardWifi", "IOT": "#/components/schemas/IotWifi"}
+        },
+        "properties": {
+          "type": {"type": "string"},
+          "name": {"type": "string", "description": "Name people see"}
+        }
+      },
+      "StandardWifi": {
+        "allOf": [
+          {"$ref": "#/components/schemas/Wifi"},
+          {"type": "object", "properties": {"bands": {"type": "array", "items": {"type": "string", "enum": ["2.4", "5"]}}}}
+        ]
+      },
+      "IotWifi": {"allOf": [{"$ref": "#/components/schemas/Wifi"}]}
+    }
+  }
+}

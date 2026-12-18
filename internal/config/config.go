@@ -27,6 +27,8 @@ type Config struct {
 	UpstreamSecrets map[string]Secret
 	// UpstreamCA is an optional PEM certificate to trust, for self-signed setups.
 	UpstreamCA []byte
+	// UpstreamTLSName replaces the URL's host when checking the certificate.
+	UpstreamTLSName string
 	// Missing names the upstream settings that still have to be provided.
 	Missing []string
 }
@@ -46,7 +48,7 @@ func Load(getenv func(string) string) (*Config, error) {
 	if dir == "" {
 		dir = "secrets"
 	}
-	cfg := &Config{ListenAddr: ListenAddr(getenv), UpstreamSecrets: map[string]Secret{}}
+	cfg := &Config{ListenAddr: ListenAddr(getenv), UpstreamSecrets: map[string]Secret{}, UpstreamTLSName: getenv(tlsNameEnv)}
 
 	token, err := readSecret(dir, tokenFile)
 	if err != nil {

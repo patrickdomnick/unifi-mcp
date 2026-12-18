@@ -2,7 +2,6 @@
 package server
 
 import (
-	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"io"
@@ -16,8 +15,11 @@ import (
 )
 
 // Handler serves MCP on /mcp, behind the bearer token, and an open /healthz.
-func Handler(cfg *config.Config, version string, log *slog.Logger) http.Handler {
-	s := newMCPServer(cfg, version)
+func Handler(cfg *config.Config, version string, log *slog.Logger) (http.Handler, error) {
+	s, err := newMCPServer(cfg, version)
+	if err != nil {
+		return nil, err
+	}
 	mcpHandler := mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return s },
 		&mcp.StreamableHTTPOptions{Stateless: true, Logger: log},
@@ -28,7 +30,7 @@ func Handler(cfg *config.Config, version string, log *slog.Logger) http.Handler 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok\n")
 	})
-	return mux
+	return mux, nil
 }
 
 func requireToken(token config.Secret, log *slog.Logger, next http.Handler) http.Handler {
@@ -45,29 +47,4 @@ func requireToken(token config.Secret, log *slog.Logger, next http.Handler) http
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-type statusOutput struct {
-	Version            string   `json:"version"`
-	Mode               string   `json:"mode" jsonschema:"read-only: no tool can change anything"`
-	UpstreamConfigured bool     `json:"upstream_configured"`
-	Missing            []string `json:"missing" jsonschema:"settings or credential files still to be provided"`
-}
-
-func newMCPServer(cfg *config.Config, version string) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "unifi-mcp", Version: version}, nil)
-	closedWorld := false
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "server_status",
-		Description: "Report this MCP server's version and whether its UniFi connection is configured. Does not contact UniFi.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closedWorld},
-	}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, statusOutput, error) {
-		return nil, statusOutput{
-			Version:            version,
-			Mode:               "read-only",
-			UpstreamConfigured: len(cfg.Missing) == 0,
-			Missing:            append([]string{}, cfg.Missing...),
-		}, nil
-	})
-	return s
 }

@@ -46,9 +46,13 @@ func serve() error {
 		log.Warn("upstream not configured", "missing", cfg.Missing)
 	}
 
+	handler, err := server.Handler(cfg, version, log)
+	if err != nil {
+		return err
+	}
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           server.Handler(cfg, version, log),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}

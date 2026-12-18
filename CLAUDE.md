@@ -13,7 +13,9 @@ MCP server in Go for a local UniFi console. It runs as a container on a Synology
 
 - `cmd/unifi-mcp`: startup, shutdown and the container health check
 - `internal/config`: environment settings and credential files. `upstream.go` lists what UniFi needs.
-- `internal/server`: token check and MCP tools
+- `internal/unifi`: read-only client. `client.go` holds the request guard, `catalogue.go` the endpoint list, `read.go` the calls and paging, `redact.go` the removal of credentials, `schema.go` the response outlines.
+- `internal/server`: token check and MCP tools (`tools.go`)
+- `internal/fakeconsole`: made-up console for tests
 - `tools/privacycheck`: finds real network details in files or history
 
 ## Rules
@@ -41,10 +43,21 @@ A few general tools instead of hundreds:
 3. call a read endpoint, with limits on response size and paging
 4. a few shortcuts for frequent questions
 
+Built: 1 to 3. The shortcuts are still open.
+
 ## UniFi API notes
 
-Starting points from general knowledge. Confirm each against the real console before relying on it.
-- The official local API is under `/proxy/network/integration/v1/` and uses an `X-API-KEY` header. The Network application's Integrations page documents the installed version.
-- The older internal API is under `/proxy/network/api/s/{site}/` and `/proxy/network/v2/api/site/{site}/`. It covers more, but is undocumented and changes between versions. Prefer the official API where both work. Check whether the API key is accepted here, too.
-- Only `GET` counts as a read. Some internal `POST` endpoints only read data; allow those one by one.
-- The console usually has a self-signed certificate. Trust it through `upstream_ca.pem`; never turn verification off.
+Checked on 2026-12-18 against Ubiquiti's documentation for Network 11.1.61 (https://developer.ui.com/network, which has a page and an `openapi.json` per version):
+- The official local API is under `/proxy/network/integration/v1/` and uses an `X-API-KEY` header.
+- It has 79 operations, 43 of them reads. All reads are `GET`, and no `POST` only reads.
+- Lists take `offset`, `limit` (default 25, maximum 200; vouchers 100 and 1000) and often `filter`, and return `offset`, `limit`, `count`, `totalCount` and `data`.
+- Errors are JSON with `code` and `message`.
+- `getWifiBroadcastDetails` returns WiFi passwords in plain text. `redact.go` removes them.
+- Subtypes refer to their parent schema, not the other way round. Follow `discriminator.mapping` or their fields are missed.
+- It has no port forwards, event log, or traffic and client history.
+
+Not official or not confirmed. Check each against the real console:
+- The console serves its own OpenAPI document at `/proxy/network/api-docs/integration.json`. This comes from a community project; the catalogue depends on it.
+- The console's certificate is self-signed and may not cover its IP address. Trust it through `upstream_ca.pem` and set `UNIFI_TLS_NAME` if needed; never turn verification off.
+- Local API keys are created in the Network application under Settings > Control Plane > Integrations. Ubiquiti's page only describes keys from unifi.ui.com. The API document mentions read-only keys; use one if the console offers it.
+- The older internal API is under `/proxy/network/api/s/{site}/` and `/proxy/network/v2/api/site/{site}/`. It covers more, but is undocumented and changes between versions. Whether it accepts the API key is unknown. The client refuses these paths; allow reads one by one if a shortcut needs them.
