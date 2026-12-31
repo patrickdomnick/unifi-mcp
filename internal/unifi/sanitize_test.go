@@ -25,6 +25,10 @@ func TestSanitizeRedactsSecretsAndPreservesSafeFields(t *testing.T) {
 		"apiKey":                 fakeAPIKey,
 		"accessToken":            "tok-123",
 		"radius_psk":             "radius-secret",
+		"utm_token":              "made-up-utm",
+		"guest_token":            "made-up-guest",
+		"code":                   "DE",
+		"token_enabled":          true,
 		"note":                   "echo " + fakeAPIKey + " leaked",
 		"nested": []any{
 			map[string]any{
@@ -46,6 +50,8 @@ func TestSanitizeRedactsSecretsAndPreservesSafeFields(t *testing.T) {
 		"apiKey",
 		"accessToken",
 		"radius_psk",
+		"utm_token",
+		"guest_token",
 	}
 	for _, k := range redactedKeys {
 		if got[k] != redactedValue {
@@ -62,6 +68,9 @@ func TestSanitizeRedactsSecretsAndPreservesSafeFields(t *testing.T) {
 		got["x_aes_gcm"] != true ||
 		got["x_has_ssh_hostkey"] != true {
 		t.Errorf("boolean flags were altered: %+v", got)
+	}
+	if got["code"] != "DE" || got["token_enabled"] != true {
+		t.Errorf("harmless fields were altered: %+v", got)
 	}
 	if got["note"] != "echo [redacted] leaked" {
 		t.Errorf("extra secret was not scrubbed from string: %v", got["note"])

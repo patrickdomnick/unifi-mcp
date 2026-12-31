@@ -1,6 +1,7 @@
 package unifi
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -64,6 +65,31 @@ func sanitizeValue(v any, secrets []string) any {
 	}
 }
 
+// redactFields replaces the values of the named fields at any depth. It covers
+// credentials whose field name is harmless elsewhere, such as a voucher's "code".
+func redactFields(v any, names []string) any {
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			if slices.Contains(names, k) {
+				out[k] = redactedValue
+				continue
+			}
+			out[k] = redactFields(item, names)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = redactFields(item, names)
+		}
+		return out
+	default:
+		return val
+	}
+}
+
 func isSensitiveKey(key string) bool {
 	lower := strings.ToLower(strings.TrimSpace(key))
 	if strings.HasPrefix(lower, "x_") {
@@ -74,6 +100,9 @@ func isSensitiveKey(key string) bool {
 		if strings.Contains(stripped, sub) {
 			return true
 		}
+	}
+	if strings.HasSuffix(stripped, "token") || strings.HasSuffix(stripped, "tokens") {
+		return true
 	}
 	if stripped == "psk" || strings.HasSuffix(stripped, "psk") || strings.HasSuffix(stripped, "psks") {
 		return true

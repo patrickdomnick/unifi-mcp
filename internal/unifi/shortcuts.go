@@ -40,6 +40,10 @@ type ClientCounts struct {
 	Wireless int `json:"wireless"`
 }
 
+// updateNote explains a missing update_available. The console's own flag stays
+// false while its settings page offers updates, so false must not be reported.
+const updateNote = "Whether UniFi OS or Network updates are pending is unknown: the API does not report it reliably. Check Settings > Updates on the console. devices.updatable covers adopted devices, not the console itself."
+
 // OverviewResult is a high-level console and site health summary.
 type OverviewResult struct {
 	Site               SiteInfo          `json:"site"`
@@ -47,7 +51,8 @@ type OverviewResult struct {
 	ConsoleVersion     string            `json:"console_version,omitempty"`
 	DeviceType         string            `json:"device_type,omitempty"`
 	UptimeSec          int               `json:"uptime_sec,omitempty"`
-	UpdateAvailable    bool              `json:"update_available"`
+	UpdateAvailable    bool              `json:"update_available,omitempty"`
+	UpdateNote         string            `json:"update_note,omitempty"`
 	Timezone           string            `json:"timezone,omitempty"`
 	Health             []HealthSubsystem `json:"health,omitempty"`
 	Devices            DeviceCounts      `json:"devices"`
@@ -107,6 +112,10 @@ func (c *Client) Overview(ctx context.Context, siteSelector string) (*OverviewRe
 				})
 			}
 		}
+	}
+
+	if !out.UpdateAvailable {
+		out.UpdateNote = updateNote
 	}
 
 	devices, err := c.fetchAllV1(ctx, "v1.devices.list", site.ID)
@@ -260,7 +269,8 @@ type ClientsOptions struct {
 
 // ClientSummary is a compact view of a connected UniFi client.
 type ClientSummary struct {
-	ID            string  `json:"id"`
+	ID            string  `json:"id,omitempty"`      // for v1.clients.get
+	UserID        string  `json:"user_id,omitempty"` // for legacy.rest.users.*
 	Name          string  `json:"name"`
 	Hostname      string  `json:"hostname,omitempty"`
 	MACAddress    string  `json:"mac_address"`
@@ -290,6 +300,7 @@ type ClientsResult struct {
 	Limit         int             `json:"limit"`
 	ReturnedCount int             `json:"returned_count"`
 	HasMore       bool            `json:"has_more"`
+	Note          string          `json:"note,omitempty"`
 	Clients       []ClientSummary `json:"clients"`
 }
 
@@ -352,6 +363,24 @@ func (c *Client) ListClients(ctx context.Context, opts ClientsOptions) (*Clients
 		}
 	}
 
+	var note string
+	if source == APIV2 && len(items) > 0 {
+		// v2 uses the MAC address as id, which v1.clients.get rejects.
+		if v1Clients, v1Err := c.fetchAllV1(ctx, "v1.clients.list", site.ID); v1Err != nil {
+			note = "Client IDs are missing because v1.clients.list failed."
+		} else {
+			ids := make(map[string]string, len(v1Clients))
+			for _, m := range v1Clients {
+				if mac := strings.ToLower(strField(m, "macAddress")); mac != "" {
+					ids[mac] = strField(m, "id")
+				}
+			}
+			for i := range items {
+				items[i].ID = ids[strings.ToLower(items[i].MACAddress)]
+			}
+		}
+	}
+
 	search := strings.ToLower(strings.TrimSpace(opts.Search))
 	wantNet := strings.ToLower(strings.TrimSpace(opts.Network))
 	filtered := make([]ClientSummary, 0, len(items))
@@ -389,6 +418,7 @@ func (c *Client) ListClients(ctx context.Context, opts ClientsOptions) (*Clients
 		Limit:         limit,
 		ReturnedCount: len(paged),
 		HasMore:       offset+len(paged) < total,
+		Note:          note,
 		Clients:       paged,
 	}, nil
 }
@@ -403,7 +433,7 @@ func clientFromV2(m map[string]any) ClientSummary {
 		}
 	}
 	return ClientSummary{
-		ID:            strField(m, "id", "user_id"),
+		UserID:        strField(m, "user_id"),
 		Name:          strField(m, "display_name", "name", "hostname"),
 		Hostname:      strField(m, "hostname"),
 		MACAddress:    strField(m, "mac"),
@@ -415,8 +445,8 @@ func clientFromV2(m map[string]any) ClientSummary {
 		UplinkName:    strField(m, "last_uplink_name"),
 		Signal:        intField(m, "signal"),
 		RSSI:          intField(m, "rssi"),
-		TxRateBps:     floatField(m, "tx_bytes-r"),
-		RxRateBps:     floatField(m, "rx_bytes-r"),
+		TxRateBps:     8 * floatField(m, "tx_bytes-r"), // the console reports bytes
+		RxRateBps:     8 * floatField(m, "rx_bytes-r"),
 		TxBytes:       floatField(m, "tx_bytes"),
 		RxBytes:       floatField(m, "rx_bytes"),
 		UptimeSec:     intField(m, "uptime"),
