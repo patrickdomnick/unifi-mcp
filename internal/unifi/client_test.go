@@ -136,7 +136,10 @@ func singleSiteMux() *http.ServeMux {
 	mux.HandleFunc("GET /proxy/network/v2/api/site/default/clients/active", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []any{
 			map[string]any{
-				"id":           "44444444-4444-4444-8444-444444444441",
+				"id":           "00:00:5e:00:53:10",
+				"user_id":      "user-1",
+				"tx_bytes-r":   1000,
+				"rx_bytes-r":   250,
 				"display_name": "Laptop",
 				"hostname":     "laptop.example.com",
 				"ip":           "192.0.2.50",
@@ -148,7 +151,8 @@ func singleSiteMux() *http.ServeMux {
 				"oui":          "ExampleVendor",
 			},
 			map[string]any{
-				"id":           "44444444-4444-4444-8444-444444444442",
+				"id":           "00:00:5e:00:53:11",
+				"user_id":      "user-2",
 				"display_name": "Workstation",
 				"hostname":     "ws.example.com",
 				"ip":           "192.0.2.51",
@@ -356,6 +360,17 @@ func TestClientCallsAndShortcuts(t *testing.T) {
 		t.Errorf("unexpected clients: %+v", clients)
 	}
 
+	laptop := clients.Clients[0]
+	if laptop.ID != "44444444-4444-4444-8444-444444444441" || laptop.UserID != "user-1" {
+		t.Errorf("client IDs = %q, %q; want the v1 ID and the legacy user ID", laptop.ID, laptop.UserID)
+	}
+	if laptop.TxRateBps != 8000 || laptop.RxRateBps != 2000 {
+		t.Errorf("rates = %v, %v; want bits per second", laptop.TxRateBps, laptop.RxRateBps)
+	}
+	if ov.UpdateAvailable || ov.UpdateNote == "" {
+		t.Errorf("overview must say that pending updates are unknown: %+v", ov)
+	}
+
 	netSum, err := c.NetworkSummary(t.Context(), "")
 	if err != nil {
 		t.Fatalf("NetworkSummary failed: %v", err)
@@ -388,5 +403,113 @@ func TestClientListClientsFallbackToV1(t *testing.T) {
 	}
 	if clients.SourceAPI != APIV1 || clients.TotalCount != 1 || clients.Clients[0].Name != "Workstation" {
 		t.Errorf("unexpected fallback clients: %+v", clients)
+	}
+}
+
+func TestListClientsWithoutV1IDs(t *testing.T) {
+	outer := http.NewServeMux()
+	outer.HandleFunc("GET /proxy/network/integration/v1/sites/11111111-1111-4111-8111-111111111111/clients", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"message": "broken"})
+	})
+	outer.Handle("/", singleSiteMux())
+
+	c, _, _ := newTestClient(t, outer)
+	res, err := c.ListClients(t.Context(), ClientsOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TotalCount != 2 || res.Note == "" || res.Clients[0].ID != "" {
+		t.Errorf("want clients without an ID and a note, got %+v", res)
+	}
+}
+
+func TestSystemLogPaging(t *testing.T) {
+	const total = 7
+	var bodies []map[string]any
+	outer := http.NewServeMux()
+	outer.HandleFunc("POST /proxy/network/v2/api/site/default/system-log/all", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		page, size := int(body["pageNumber"].(float64)), int(body["pageSize"].(float64))
+		data := []any{}
+		for i := page * size; i < min((page+1)*size, total); i++ {
+			data = append(data, map[string]any{"n": i})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": data, "page_number": page, "total_element_count": total})
+	})
+	outer.Handle("/", singleSiteMux())
+	c, _, _ := newTestClient(t, outer)
+
+	for _, tc := range []struct {
+		name          string
+		opts          CallOptions
+		first, count  int
+		offset, limit int
+		more          bool
+	}{
+		{"start", CallOptions{Limit: 2}, 0, 2, 0, 2, true},
+		{"page boundary", CallOptions{Offset: 2, Limit: 2}, 2, 2, 2, 2, true},
+		{"inside a page", CallOptions{Offset: 3, Limit: 2}, 3, 2, 3, 2, true},
+		{"last entries", CallOptions{Offset: 5, Limit: 3}, 5, 2, 5, 3, false},
+		{"past the end", CallOptions{Offset: 9, Limit: 2}, 0, 0, 9, 2, false},
+		{"page number", CallOptions{Body: map[string]any{"pageNumber": float64(1), "pageSize": float64(3)}}, 3, 3, 3, 3, true},
+		{"filter with offset", CallOptions{Offset: 1, Limit: 2, Body: map[string]any{"categories": []any{"SECURITY"}}}, 1, 2, 1, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bodies = nil
+			res, err := c.Call(t.Context(), systemLogEndpointID, tc.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := res.Data.([]any)
+			if len(items) != tc.count || res.ReturnedCount != tc.count || res.TotalCount != total ||
+				res.Offset != tc.offset || res.Limit != tc.limit || res.HasMore != tc.more {
+				t.Fatalf("unexpected page: %+v", res)
+			}
+			for i, item := range items {
+				if n := item.(map[string]any)["n"]; n != float64(tc.first+i) {
+					t.Errorf("entry %d = %v, want %d", i, n, tc.first+i)
+				}
+			}
+			for _, b := range bodies {
+				if b["timestampTo"] == nil {
+					t.Error("default time range is missing")
+				}
+				if given, ok := tc.opts.Body.(map[string]any); ok && given["categories"] != nil && b["categories"] == nil {
+					t.Error("filter was not sent")
+				}
+			}
+		})
+	}
+
+	_, err := c.Call(t.Context(), systemLogEndpointID, CallOptions{Offset: 1, Body: map[string]any{"pageNumber": float64(1)}})
+	if !errors.Is(err, ErrInvalidParam) {
+		t.Errorf("offset with pageNumber: err = %v, want ErrInvalidParam", err)
+	}
+}
+
+func TestVoucherCodesAreRedacted(t *testing.T) {
+	outer := http.NewServeMux()
+	outer.HandleFunc("GET /proxy/network/integration/v1/sites/11111111-1111-4111-8111-111111111111/hotspot/vouchers", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"offset": 0, "limit": 50, "count": 1, "totalCount": 1,
+			"data": []any{map[string]any{"id": "v-1", "name": "Visitors", "code": "made-up-code"}},
+		})
+	})
+	outer.HandleFunc("GET /proxy/network/api/s/default/stat/voucher", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"data": []any{map[string]any{"_id": "v-1", "code": "made-up-code"}}})
+	})
+	outer.Handle("/", singleSiteMux())
+	c, _, _ := newTestClient(t, outer)
+
+	for _, id := range []string{"v1.vouchers.list", "legacy.stat.vouchers"} {
+		res, err := c.Call(t.Context(), id, CallOptions{})
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if got := res.Data.([]any)[0].(map[string]any)["code"]; got != redactedValue {
+			t.Errorf("%s: code = %v, want it redacted", id, got)
+		}
 	}
 }

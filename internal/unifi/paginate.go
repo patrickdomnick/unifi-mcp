@@ -97,16 +97,13 @@ func ShapeResponse(raw any, ep Endpoint, opts CallOptions) CallResult {
 		Limit:      limit,
 	}
 
-	if items, total, serverOffset, serverLimit, pageHasMore, kind := extractList(raw); kind != listNone {
+	if items, total, serverOffset, serverLimit, kind := extractList(raw); kind != listNone {
 		switch kind {
 		case listV1Native:
 			res.Offset = serverOffset
 			if serverLimit > 0 {
 				res.Limit = serverLimit
 			}
-			res.TotalCount = total
-		case listSystemLog:
-			res.Offset = serverOffset
 			res.TotalCount = total
 		case listClientPaged:
 			res.TotalCount = total
@@ -130,11 +127,7 @@ func ShapeResponse(raw any, ep Endpoint, opts CallOptions) CallResult {
 		res.Data = fitted
 		res.ReturnedCount = len(fitted)
 		res.Truncated = truncated
-		if kind == listSystemLog {
-			res.HasMore = pageHasMore || truncated
-		} else {
-			res.HasMore = res.Offset+res.ReturnedCount < res.TotalCount || truncated
-		}
+		res.HasMore = res.Offset+res.ReturnedCount < res.TotalCount || truncated
 		if truncated {
 			res.Hint = "Response truncated to fit max_bytes; use a smaller limit, higher offset, or pass fields to select specific keys."
 		}
@@ -180,42 +173,30 @@ type listKind int
 const (
 	listNone listKind = iota
 	listV1Native
-	listSystemLog
 	listClientPaged
 )
 
-func extractList(raw any) (items []any, total, offset, limit int, pageHasMore bool, kind listKind) {
+func extractList(raw any) (items []any, total, offset, limit int, kind listKind) {
 	switch v := raw.(type) {
 	case []any:
-		return v, len(v), 0, 0, false, listClientPaged
+		return v, len(v), 0, 0, listClientPaged
 	case map[string]any:
 		dataRaw, hasData := v["data"]
 		if !hasData {
-			return nil, 0, 0, 0, false, listNone
+			return nil, 0, 0, 0, listNone
 		}
 		arr, ok := dataRaw.([]any)
 		if !ok {
-			return nil, 0, 0, 0, false, listNone
+			return nil, 0, 0, 0, listNone
 		}
 		if tc, hasTC := asInt(v["totalCount"]); hasTC {
 			off, _ := asInt(v["offset"])
 			lim, _ := asInt(v["limit"])
-			return arr, tc, off, lim, false, listV1Native
+			return arr, tc, off, lim, listV1Native
 		}
-		if tec, hasTEC := asInt(v["total_element_count"]); hasTEC {
-			pageNum, _ := asInt(v["page_number"])
-			totalPages, hasTP := asInt(v["total_page_count"])
-			hasMore := false
-			if hasTP {
-				hasMore = pageNum+1 < totalPages
-			} else {
-				hasMore = len(arr) > 0 && len(arr) < tec
-			}
-			return arr, tec, pageNum, len(arr), hasMore, listSystemLog
-		}
-		return arr, len(arr), 0, 0, false, listClientPaged
+		return arr, len(arr), 0, 0, listClientPaged
 	default:
-		return nil, 0, 0, 0, false, listNone
+		return nil, 0, 0, 0, listNone
 	}
 }
 

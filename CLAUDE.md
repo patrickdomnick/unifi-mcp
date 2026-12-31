@@ -49,4 +49,9 @@ Confirmed against a local UniFi Network 11 console:
 - The internal APIs under `/proxy/network/api/s/{site}/` (`legacy`) and `/proxy/network/v2/api/site/{site}/` (`v2`) also accept `X-API-KEY`. Prefer the official `v1` API where both work. Note that `legacy` `stat/alarm` and `stat/event` return 404 on Network 11; system logs are queried via `POST /proxy/network/v2/api/site/{site}/system-log/all`.
 - Only `GET` counts as a read, plus explicitly allowlisted read-only `POST` endpoints (`v2.system_log.query`). Enforce this in `internal/unifi` as well as in tool annotations.
 - Upstream responses contain sensitive fields (`x_passphrase`, `x_iapp_key`, `x_authkey`, `syslog_key`, `private_preshared_keys`, etc.) that `internal/unifi.Sanitize` scrubs before returning results.
+- `legacy` `stat/routing` and `stat/dpi` answer 200 but stay empty on Network 11.1, so they are not in the catalogue.
+- The system log pages by page number. `querySystemLog` turns `offset` and `limit` into pages.
+- `v2` client lists use the MAC address as `id`. `v1.clients.get` needs the ID from `v1.clients.list`; `legacy.rest.users.*` needs `user_id`.
+- In internal responses, fields ending in `-r` are bytes per second.
+- `update_available` in `stat/sysinfo` stays false while the console offers updates. No path under `/proxy/network/` with the real state is known.
 - The console usually has a self-signed certificate (or a domain certificate). Trust self-signed setups through `upstream_ca.pem`; never turn verification off.

@@ -47,12 +47,16 @@ type Endpoint struct {
 	NativePaging         bool     `json:"native_paging,omitempty"`
 	PreferredAlternative string   `json:"preferred_alternative,omitempty"`
 	Notes                string   `json:"notes,omitempty"`
+
+	// SecretFields are response fields that are credentials on this endpoint only.
+	SecretFields []string `json:"-"`
 }
 
 func cloneEndpoint(ep Endpoint) Endpoint {
 	ep.Tags = slices.Clone(ep.Tags)
 	ep.PathParams = slices.Clone(ep.PathParams)
 	ep.QueryParams = slices.Clone(ep.QueryParams)
+	ep.SecretFields = slices.Clone(ep.SecretFields)
 	return ep
 }
 
@@ -414,6 +418,8 @@ var endpoints = []Endpoint{
 		Method:       http.MethodGet,
 		Path:         "/proxy/network/integration/v1/sites/{siteId}/hotspot/vouchers",
 		Summary:      "List hotspot vouchers for a site.",
+		Notes:        "Voucher codes are redacted.",
+		SecretFields: []string{"code"},
 		Tags:         []string{"hotspot", "vouchers", "guests"},
 		PathParams:   []Param{paramSiteID},
 		QueryParams:  v1PagingParams,
@@ -584,9 +590,9 @@ var endpoints = []Endpoint{
 		Summary:      "Query system logs (events, alerts, admin actions, client/device logs) via read-only POST.",
 		Tags:         []string{"logs", "events", "alerts", "audit"},
 		PathParams:   []Param{paramSiteRef},
-		BodyHint:     `{"pageNumber": 0, "pageSize": 25, "timestampFrom": 0, "timestampTo": 9999999999999}`,
+		BodyHint:     `{"timestampFrom": 0, "timestampTo": 9999999999999, "categories": ["SECURITY"]}`,
 		NativePaging: true,
-		Notes:        "Requires a JSON body; defaults to pageNumber=0, pageSize=25, full timestamp range if body is omitted.",
+		Notes:        "Newest entries first. Page with offset and limit, which count entries. The body is optional; timestamps are in milliseconds and default to the full range. Known categories: AUDIT, SECURITY, SOFTWARE_UPDATES. pageNumber and pageSize in the body also work, but pageNumber cannot be combined with offset.",
 	},
 
 	// Legacy Internal v1 (/proxy/network/api/...)
@@ -648,24 +654,6 @@ var endpoints = []Endpoint{
 		PreferredAlternative: "v1.clients.list",
 	},
 	{
-		ID:         "legacy.stat.routing",
-		API:        APILegacy,
-		Method:     http.MethodGet,
-		Path:       "/proxy/network/api/s/{site}/stat/routing",
-		Summary:    "Get active kernel/gateway routing table.",
-		Tags:       []string{"routing", "networks"},
-		PathParams: []Param{paramSiteRef},
-	},
-	{
-		ID:         "legacy.stat.dpi",
-		API:        APILegacy,
-		Method:     http.MethodGet,
-		Path:       "/proxy/network/api/s/{site}/stat/dpi",
-		Summary:    "Get site Deep Packet Inspection (DPI) traffic counters.",
-		Tags:       []string{"dpi", "traffic", "statistics"},
-		PathParams: []Param{paramSiteRef},
-	},
-	{
 		ID:         "legacy.stat.spectrum_scan",
 		API:        APILegacy,
 		Method:     http.MethodGet,
@@ -701,6 +689,8 @@ var endpoints = []Endpoint{
 		Tags:                 []string{"hotspot", "vouchers", "guests"},
 		PathParams:           []Param{paramSiteRef},
 		PreferredAlternative: "v1.vouchers.list",
+		Notes:                "Voucher codes are redacted.",
+		SecretFields:         []string{"code"},
 	},
 	{
 		ID:         "legacy.rest.portforward",

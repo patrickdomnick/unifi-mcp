@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -27,6 +28,7 @@ const (
 	maxErrorBodyBytes   = 64 << 10 // 64 KiB
 	requestTimeout      = 30 * time.Second
 	siteCacheTTL        = 5 * time.Minute
+	systemLogEndpointID = "v2.system_log.query"
 )
 
 var (
@@ -177,21 +179,88 @@ func (c *Client) Call(ctx context.Context, endpointID string, opts CallOptions) 
 		}
 	}
 
-	body := opts.Body
-	if ep.ID == "v2.system_log.query" && body == nil {
-		body = map[string]any{
-			"pageNumber":    max(opts.Offset, 0),
-			"pageSize":      normalizeLimit(opts.Limit),
-			"timestampFrom": int64(0),
-			"timestampTo":   int64(9999999999999),
-		}
+	var decoded any
+	if ep.ID == systemLogEndpointID {
+		decoded, err = c.querySystemLog(ctx, ep, resolvedPath, query, opts)
+	} else {
+		decoded, err = c.doJSON(ctx, ep.ID, ep.Method, ep.Path, resolvedPath, query, opts.Body)
 	}
-
-	decoded, err := c.doJSON(ctx, ep.ID, ep.Method, ep.Path, resolvedPath, query, body)
 	if err != nil {
 		return CallResult{}, err
 	}
+	if len(ep.SecretFields) > 0 {
+		decoded = redactFields(decoded, ep.SecretFields)
+	}
 	return ShapeResponse(decoded, ep, opts), nil
+}
+
+// querySystemLog translates offset and limit, which count entries, into the
+// console's page numbers. An offset inside a page needs that page and the next.
+// The result has the same envelope as an official v1 list.
+func (c *Client) querySystemLog(ctx context.Context, ep Endpoint, resolvedPath string, query url.Values, opts CallOptions) (any, error) {
+	body := map[string]any{
+		"timestampFrom": int64(0),
+		"timestampTo":   int64(9999999999999),
+	}
+	if opts.Body != nil {
+		given, ok := opts.Body.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s needs a JSON object as body", ErrInvalidParam, ep.ID)
+		}
+		maps.Copy(body, given)
+	}
+
+	size := normalizeLimit(opts.Limit)
+	if n, ok := asInt(body["pageSize"]); ok {
+		size = normalizeLimit(n)
+	}
+	offset := normalizeOffset(opts.Offset)
+	if n, ok := asInt(body["pageNumber"]); ok && n > 0 {
+		if offset > 0 {
+			return nil, fmt.Errorf("%w: use offset or pageNumber, not both", ErrInvalidParam)
+		}
+		offset = n * size
+	}
+	body["pageSize"] = size
+
+	fetch := func(page int) ([]any, int, error) {
+		body["pageNumber"] = page
+		raw, err := c.doJSON(ctx, ep.ID, ep.Method, ep.Path, resolvedPath, query, body)
+		if err != nil {
+			return nil, 0, err
+		}
+		m, _ := raw.(map[string]any)
+		items, okItems := m["data"].([]any)
+		total, okTotal := asInt(m["total_element_count"])
+		if !okItems || !okTotal {
+			return nil, 0, fmt.Errorf("unifi %s returned an unexpected format", ep.ID)
+		}
+		return items, total, nil
+	}
+
+	page, skip := offset/size, offset%size
+	items, total, err := fetch(page)
+	if err != nil {
+		return nil, err
+	}
+	if skip > 0 {
+		if (page+1)*size < total {
+			next, _, err := fetch(page + 1)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, next...)
+		}
+		items = items[min(skip, len(items)):]
+	}
+	items = items[:min(size, len(items))]
+
+	return map[string]any{
+		"data":       items,
+		"totalCount": total,
+		"offset":     offset,
+		"limit":      size,
+	}, nil
 }
 
 func (c *Client) resolvePathParams(ctx context.Context, ep Endpoint, provided map[string]string) (map[string]string, error) {
